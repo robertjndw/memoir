@@ -23,9 +23,41 @@ enum MeetingsLayout: String, CaseIterable, Identifiable {
     }
 }
 
-/// Content column for the Meetings section: the same meetings as a grouped list or a month calendar.
+/// What the content column says when it has no meetings at all.
+struct MeetingsEmptyState {
+    var title: LocalizedStringResource
+    var systemImage: String
+    var description: LocalizedStringResource
+
+    static let noRecordings = MeetingsEmptyState(
+        title: "No Recordings",
+        systemImage: "waveform",
+        description: "Click the Memoir icon in the menu bar and choose Start Recording to capture your first meeting."
+    )
+
+    static func project(named name: String, symbol: String) -> MeetingsEmptyState {
+        MeetingsEmptyState(
+            title: "No Meetings in \(name)",
+            systemImage: symbol,
+            description: "Drag meetings onto \(name) in the sidebar, or use Move to Project."
+        )
+    }
+
+    var view: some View {
+        ContentUnavailableView {
+            Label { Text(title) } icon: { Image(systemName: systemImage) }
+        } description: {
+            Text(description)
+        }
+    }
+}
+
+/// Content column for All Meetings and for a project: the meetings as a grouped list or a
+/// month calendar.
 struct MeetingsColumn: View {
     let meetings: [Meeting]
+    let title: String
+    var emptyState = MeetingsEmptyState.noRecordings
     @Binding var layout: MeetingsLayout
     @Binding var selection: UUID?
     @Binding var searchText: String
@@ -40,15 +72,15 @@ struct MeetingsColumn: View {
         ZStack {
             switch layout {
             case .list:
-                MeetingListView(meetings: meetings, selection: $selection, searchText: query)
+                MeetingListView(meetings: meetings, selection: $selection, searchText: query, emptyState: emptyState)
                     .transition(.opacity)
             case .calendar:
-                CalendarPane(meetings: meetings, selection: $selection, selectedDay: $selectedDay, searchText: query)
+                CalendarPane(meetings: meetings, selection: $selection, selectedDay: $selectedDay, searchText: query, emptyState: emptyState)
                     .transition(.opacity)
             }
         }
         .searchable(text: $searchText, prompt: "Search Meetings")
-        .navigationTitle("Meetings")
+        .navigationTitle(title)
         .task(id: searchText) {
             // Clearing the field should restore the list at once, and the task is cancelled when
             // the next key arrives.
@@ -57,9 +89,6 @@ struct MeetingsColumn: View {
                 guard !Task.isCancelled else { return }
             }
             query = searchText
-        }
-        .onChange(of: meetings.count) {
-            MeetingGrouping.searchTexts.prune(keeping: Set(meetings.map(\.id)))
         }
         .toolbar {
             ToolbarItem {
@@ -87,7 +116,7 @@ struct MeetingsColumn: View {
     @Previewable @State var model = AppModel.preview(samples: true)
     QueriedMeetings { meetings in
         NavigationStack {
-            MeetingsColumn(meetings: meetings, layout: $layout, selection: $selection, searchText: $search, selectedDay: $day)
+            MeetingsColumn(meetings: meetings, title: "All Meetings", layout: $layout, selection: $selection, searchText: $search, selectedDay: $day)
         }
     }
     .environment(model)
@@ -103,7 +132,7 @@ struct MeetingsColumn: View {
     @Previewable @State var model = AppModel.preview(samples: true)
     QueriedMeetings { meetings in
         NavigationStack {
-            MeetingsColumn(meetings: meetings, layout: $layout, selection: $selection, searchText: $search, selectedDay: $day)
+            MeetingsColumn(meetings: meetings, title: "All Meetings", layout: $layout, selection: $selection, searchText: $search, selectedDay: $day)
         }
     }
     .environment(model)
@@ -119,8 +148,26 @@ struct MeetingsColumn: View {
     @Previewable @State var model = AppModel.preview(samples: true)
     QueriedMeetings { meetings in
         NavigationStack {
-            MeetingsColumn(meetings: meetings, layout: $layout, selection: $selection, searchText: $search, selectedDay: $day)
+            MeetingsColumn(meetings: meetings, title: "All Meetings", layout: $layout, selection: $selection, searchText: $search, selectedDay: $day)
         }
+    }
+    .environment(model)
+    .modelContainer(model.container)
+    .frame(width: 380, height: 620)
+}
+#Preview("Empty project") {
+    @Previewable @State var layout = MeetingsLayout.list
+    @Previewable @State var selection: UUID?
+    @Previewable @State var search = ""
+    @Previewable @State var day = Calendar.current.startOfDay(for: .now)
+    @Previewable @State var model = AppModel.preview(samples: true)
+    NavigationStack {
+        MeetingsColumn(
+            meetings: [],
+            title: "Apollo",
+            emptyState: .project(named: "Apollo", symbol: "airplane"),
+            layout: $layout, selection: $selection, searchText: $search, selectedDay: $day
+        )
     }
     .environment(model)
     .modelContainer(model.container)

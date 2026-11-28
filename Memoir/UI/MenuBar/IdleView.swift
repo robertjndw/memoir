@@ -109,6 +109,22 @@ struct JustRecordedCard: View {
             }
 
             summary
+
+            // The library's commands don't exist here, so this files directly. There is no
+            // selection to move on.
+            if let project = model.suggestedProject(for: meeting) {
+                SuggestionChip(
+                    project: project,
+                    explanation: model.suggestionExplanation(for: meeting),
+                    accept: { model.acceptSuggestion(for: meeting) },
+                    dismiss: { model.dismissSuggestion(for: meeting) },
+                    choose: {
+                        model.openLibrary(selecting: meeting.id)
+                        model.dismissLastRecording()
+                    }
+                )
+                .transition(.blurReplace)
+            }
         }
         .modifier(MenuCard())
         .intelligenceGlow(isActive: isSummarizing, cornerRadius: 14)
@@ -129,6 +145,7 @@ struct JustRecordedCard: View {
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.15), value: isHovered)
         .animation(.smooth(duration: 0.35), value: isSummarizing)
+        .animation(.smooth(duration: 0.25), value: meeting.suggestedProjectID)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Recording saved: \(meeting.title)")
     }
@@ -481,6 +498,15 @@ private extension CalendarMeeting {
     @Previewable @State var model = AppModel.preview(hasCompletedOnboarding: true, samples: true) {
         $0.simulateFinished($0.previewMeeting("Design Review"))
         $0.simulateUpcoming(.preview)
+    }
+    MenuBarView()
+        .environment(model)
+        .modelContainer(model.container)
+}
+
+#Preview("Just recorded, suggested project") {
+    @Previewable @State var model = AppModel.preview(hasCompletedOnboarding: true, samples: true) {
+        $0.simulateFinished($0.previewMeeting("Voice Note"))
     }
     MenuBarView()
         .environment(model)

@@ -127,6 +127,9 @@ final class AppModel {
     @ObservationIgnored private var liveWords: [UUID: [TimedWord]] = [:]
     @ObservationIgnored private var backgroundTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var chats: [ChatScope: ChatController] = [:]
+    /// Meetings a project suggestion is being worked out for. The hooks overlap (a summary
+    /// finishing while the post-recording run is still waiting), and two runs must not race.
+    @ObservationIgnored private var suggestingProjects: Set<UUID> = []
     @ObservationIgnored private var regularWindowCount = 0
     @ObservationIgnored private lazy var corpus = StoreCorpus(container: container)
 
@@ -312,6 +315,9 @@ final class AppModel {
         recordingStartDate = now
         recordingState = .recording(meeting.id)
         services.detector.setRecording(true)
+        // Only the recurring event can be judged this early, and it is what lets the
+        // suggestion be there while the meeting is still running.
+        Task { [weak self] in await self?.suggestProject(for: meeting, seriesOnly: true) }
 
         levelsTask = Task { [weak self] in
             for await levels in streams.levels {
@@ -421,6 +427,11 @@ final class AppModel {
                 }
                 if isStored(meeting), settings.autoSummarize, !meeting.segments.isEmpty {
                     await summarize(meeting)
+                }
+                // A summary runs the suggestion itself. Without one, people and title still
+                // work, which matters most where Apple Intelligence is not available.
+                if isStored(meeting), meeting.summary == nil {
+                    await suggestProject(for: meeting)
                 }
             }
         } else if output.holdsTracks {
@@ -602,6 +613,7 @@ final class AppModel {
             date: meeting.startDate,
             locale: Locale(identifier: meeting.localeIdentifier)
         )
+        var finished = false
         do {
             for try await progress in services.intelligence.summarize(request) {
                 // Deleted while the model was still writing. Touching the model now would trap.
@@ -620,9 +632,15 @@ final class AppModel {
                     }
                     try? context.save()
                     contentChanged(in: id)
+                    finished = true
                 }
             }
             summaryActivity[id] = nil
+            // After the activity is cleared, so the summary does not look busy while the model
+            // is asked about the project.
+            if finished, isStored(meeting) {
+                await suggestProject(for: meeting)
+            }
         } catch {
             guard isStored(meeting) else { return }
             summaryActivity[id] = SummaryActivity(isRunning: false, error: error.localizedDescription)
@@ -792,6 +810,9 @@ final class AppModel {
         mcpServer.libraryChanged()
         chats[.library]?.invalidateSession()
         chats[.meeting(meetingID)]?.invalidateSession()
+        if let projectID = meeting(with: meetingID)?.project?.id {
+            chats[.project(projectID)]?.invalidateSession()
+        }
     }
 
     // MARK: - Library
@@ -830,6 +851,9 @@ final class AppModel {
         chats[.meeting(id)]?.stop()
         chats[.meeting(id)] = nil
         chats[.library]?.invalidateSession()
+        if let projectID = meeting.project?.id {
+            chats[.project(projectID)]?.invalidateSession()
+        }
         summaryActivity[id] = nil
         transcriptionErrors[id] = nil
         enhancementErrors[id] = nil
@@ -839,6 +863,103 @@ final class AppModel {
         try? context.save()
         mcpServer.libraryChanged()
         try? FileManager.default.removeItem(at: RecordingFiles.folder(for: id))
+    }
+
+    // MARK: - Projects
+
+    func project(with id: UUID) -> Project? {
+        var descriptor = FetchDescriptor<Project>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        return try? context.fetch(descriptor).first
+    }
+
+    /// Without a colour, the project gets the next one no other project has.
+    @discardableResult
+    func createProject(name: String, color: ProjectColor? = nil, symbol: String = Project.defaultSymbol) -> Project {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let color = color ?? ProjectColor.next(avoiding: ((try? context.fetch(FetchDescriptor<Project>())) ?? []).map(\.color))
+        let project = Project(
+            name: trimmed.isEmpty ? String(localized: "New Project") : trimmed,
+            color: color,
+            symbol: symbol
+        )
+        context.insert(project)
+        projectsChanged()
+        return project
+    }
+
+    /// Nil leaves a value as it is, and so does a name that is empty once trimmed.
+    func updateProject(_ project: Project, name: String? = nil, color: ProjectColor? = nil, symbol: String? = nil) {
+        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            project.name = name
+        }
+        if let color { project.color = color }
+        if let symbol { project.symbol = symbol }
+        projectsChanged(meetingIDs: project.meetings.map(\.id))
+    }
+
+    /// Keeps the meetings and deletes the project's own chat.
+    func deleteProject(_ project: Project) {
+        let id = project.id
+        let members = project.meetings
+        // The nullify rule should do this, but SwiftData has had bugs that left the link on
+        // the other side of a parent delete in place.
+        for meeting in members {
+            meeting.project = nil
+        }
+        let suggested = FetchDescriptor<Meeting>(predicate: #Predicate { $0.suggestedProjectID == id })
+        for meeting in (try? context.fetch(suggested)) ?? [] {
+            meeting.suggestedProjectID = nil
+            meeting.suggestionReasonRaw = nil
+        }
+        // A response still streaming would otherwise try to save into the deleted project.
+        chats[.project(id)]?.stop()
+        chats[.project(id)] = nil
+        // Explicit for the same reason, and the cost of a miss is worse here: a message that
+        // outlives its project shows up in the Ask Memoir conversation.
+        for message in project.messages {
+            context.delete(message)
+        }
+        context.delete(project)
+        projectsChanged(meetingIDs: members.map(\.id))
+    }
+
+    /// Filing by hand. Also settles any pending suggestion, and taking a meeting out of a
+    /// project counts as declining that project for it.
+    func assign(_ meeting: Meeting, to project: Project?) {
+        let old = meeting.project
+        meeting.suggestedProjectID = nil
+        meeting.suggestionReasonRaw = nil
+        if old?.id != project?.id {
+            var declined = meeting.declinedProjectIDs
+            if let old, !declined.contains(old.id) {
+                declined.append(old.id)
+            }
+            // Choosing a project by hand overrides an earlier decline of it.
+            if let project {
+                declined.removeAll { $0 == project.id }
+            }
+            meeting.declinedProjectIDs = declined
+            meeting.project = project
+            if let project { suggestSeries(of: meeting, into: project) }
+        }
+        projectsChanged(meetingIDs: [meeting.id])
+    }
+
+    /// Digests carry the project, so the indexes behind chat and MCP are stale after any of
+    /// these changes, like after `contentChanged(in:)`.
+    private func projectsChanged(meetingIDs: [UUID] = []) {
+        try? context.save()
+        mcpServer.libraryChanged()
+        chats[.library]?.invalidateSession()
+        for id in meetingIDs {
+            chats[.meeting(id)]?.invalidateSession()
+        }
+        // Every project chat, not just the ones named: by now a moved meeting no longer says
+        // which project it left, and a session is only rebuilt on the next question anyway.
+        for (scope, chat) in chats {
+            if case .project = scope { chat.invalidateSession() }
+        }
     }
 
     func chat(for scope: ChatScope) -> ChatController {
@@ -869,6 +990,213 @@ final class AppModel {
         if let meetingID { librarySelection = meetingID }
         openWindow?(WindowID.library)
         NSApp.activate()
+    }
+
+    // MARK: - Project suggestions
+
+    // Memoir only ever proposes a project; the user files. A wrong suggestion costs more trust
+    // than a missing one, so every unclear, failed or unavailable case ends in no suggestion,
+    // logged but never shown as an error.
+
+    private static let suggestionLog = Logger(subsystem: "Memoir", category: "ProjectSuggestions")
+    /// Filed meetings looked at, most recent first. Plenty for people and series signals
+    /// without decoding the summaries of a whole library; topic compares fewer still.
+    private static let suggestionHistory = 300
+    /// Filing one occurrence of a recurring meeting proposes the project for at most this many
+    /// others, most recent first.
+    private static let seriesFollowUpLimit = 50
+
+    /// Works out a project to propose for a meeting that is in none and stores it on the
+    /// meeting (`suggestedProjectID`, `suggestionReason`). `seriesOnly` looks at the recurring
+    /// event alone, without embeddings or the model, for a meeting that has just started.
+    func suggestProject(for meeting: Meeting, seriesOnly: Bool = false) async {
+        let id = meeting.id
+        guard settings.suggestProjects, canSuggestProject(for: meeting), !suggestingProjects.contains(id) else { return }
+        let projects = (try? context.fetch(FetchDescriptor<Project>())) ?? []
+        guard !projects.isEmpty else { return }
+        suggestingProjects.insert(id)
+        defer { suggestingProjects.remove(id) }
+
+        let profile = meeting.profile
+        let candidates = projectCandidates(for: projects)
+        let declined = meeting.declinedProjectIDs
+
+        // The recurring event needs neither embeddings nor the model, so it goes first.
+        if case .suggest(let projectID, .series) = ProjectScoring.decide(meeting: profile, candidates: candidates, declined: declined) {
+            applySuggestion(projectID, reason: .series, to: meeting)
+            return
+        }
+        guard !seriesOnly else { return }
+
+        var similarities: [UUID: Double]?
+        if let target = ProjectScoring.topicDigest(profile) {
+            let filed = candidates.flatMap(\.meetings).compactMap(ProjectScoring.topicDigest)
+            if !filed.isEmpty {
+                similarities = await RetrievalIndex(corpus: corpus).similarities(of: target, to: filed)
+                guard canSuggestProject(for: meeting) else { return }
+            }
+        }
+
+        switch ProjectScoring.decide(meeting: profile, candidates: candidates, declined: declined, similarities: similarities) {
+        case .none:
+            Self.suggestionLog.debug("No project is plausible for \(id, privacy: .public)")
+        case .suggest(let projectID, let reason):
+            applySuggestion(projectID, reason: reason, to: meeting)
+        case .askModel(let shortlist):
+            await chooseProject(for: meeting, from: shortlist, candidates: candidates, similarities: similarities ?? [:])
+        }
+    }
+
+    /// The ambiguous band: the model picks one of the shortlist or none.
+    private func chooseProject(
+        for meeting: Meeting,
+        from shortlist: [ProjectScoring.Score],
+        candidates: [ProjectCandidate],
+        similarities: [UUID: Double]
+    ) async {
+        let id = meeting.id
+        refresh()
+        guard intelligenceAvailability == .available else {
+            Self.suggestionLog.debug("Not suggesting a project for \(id, privacy: .public): the model is unavailable")
+            return
+        }
+        let byID = Dictionary(candidates.map { ($0.project.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let request = ProjectChoiceRequest(
+            meeting: meeting.digest,
+            candidates: shortlist.compactMap { score in
+                guard let candidate = byID[score.projectID] else { return nil }
+                // Most similar first; the stable sort keeps the most recent first among equals.
+                let examples = candidate.meetings
+                    .enumerated()
+                    .sorted { (similarities[$0.element.id] ?? 0, -$0.offset) > (similarities[$1.element.id] ?? 0, -$1.offset) }
+                    .prefix(3)
+                    .map(\.element.digest)
+                return ProjectChoiceRequest.Candidate(project: candidate.project, examples: Array(examples))
+            }
+        )
+        let chosen: UUID?
+        do {
+            chosen = try await services.intelligence.chooseProject(request)
+        } catch {
+            Self.suggestionLog.notice("Choosing a project for \(id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        guard canSuggestProject(for: meeting) else { return }
+        // Checked again here rather than trusted: only the shortlist was offered.
+        guard let chosen, let score = shortlist.first(where: { $0.projectID == chosen }) else {
+            Self.suggestionLog.debug("The model chose no project for \(id, privacy: .public)")
+            return
+        }
+        applySuggestion(chosen, reason: score.reason, to: meeting)
+    }
+
+    /// Files the meeting into its suggested project, as if the user had picked it there.
+    /// Returns false when there was nothing to accept, for example because the project was
+    /// deleted meanwhile; a suggestion like that is cleared.
+    @discardableResult
+    func acceptSuggestion(for meeting: Meeting) -> Bool {
+        guard let project = suggestedProject(for: meeting) else {
+            if meeting.suggestedProjectID != nil {
+                meeting.suggestedProjectID = nil
+                meeting.suggestionReasonRaw = nil
+                try? context.save()
+            }
+            return false
+        }
+        assign(meeting, to: project)
+        return true
+    }
+
+    /// Clears the suggestion and remembers the project as declined, so it is not proposed for
+    /// this meeting again. After two declines Memoir stops suggesting for the meeting.
+    func dismissSuggestion(for meeting: Meeting) {
+        guard let projectID = meeting.suggestedProjectID else { return }
+        var declined = meeting.declinedProjectIDs
+        if !declined.contains(projectID) {
+            declined.append(projectID)
+        }
+        meeting.declinedProjectIDs = declined
+        meeting.suggestedProjectID = nil
+        meeting.suggestionReasonRaw = nil
+        try? context.save()
+    }
+
+    /// The project to offer in the suggestion chip, or nil when there is none to show: no
+    /// suggestion, the meeting is already filed, or the project no longer exists.
+    func suggestedProject(for meeting: Meeting) -> Project? {
+        guard meeting.project == nil, let id = meeting.suggestedProjectID else { return nil }
+        return project(with: id)
+    }
+
+    /// The tooltip for the suggestion chip, for example "Same recurring meeting as 4 others
+    /// in Apollo". Nil whenever `suggestedProject(for:)` is.
+    func suggestionExplanation(for meeting: Meeting) -> String? {
+        guard let project = suggestedProject(for: meeting) else { return nil }
+        let reason = meeting.suggestionReason ?? .topic
+        var seriesCount: Int?
+        if reason == .series {
+            let title = ProjectScoring.normalized(meeting.title)
+            seriesCount = project.meetings.filter { other in
+                if let event = meeting.calendarEventID, other.calendarEventID == event { return true }
+                return meeting.hasCustomTitle && other.hasCustomTitle && ProjectScoring.normalized(other.title) == title
+            }.count
+        }
+        return reason.explanation(projectName: project.name, seriesCount: seriesCount)
+    }
+
+    private func canSuggestProject(for meeting: Meeting) -> Bool {
+        isStored(meeting)
+            && meeting.project == nil
+            && meeting.suggestedProjectID == nil
+            && meeting.declinedProjectIDs.count < ProjectScoring.maximumDeclines
+    }
+
+    private func applySuggestion(_ projectID: UUID, reason: ProjectSuggestionReason, to meeting: Meeting) {
+        guard canSuggestProject(for: meeting), !meeting.declinedProjectIDs.contains(projectID),
+              project(with: projectID) != nil
+        else { return }
+        meeting.suggestedProjectID = projectID
+        meeting.suggestionReasonRaw = reason.rawValue
+        try? context.save()
+        Self.suggestionLog.debug("Suggested \(projectID, privacy: .public) for \(meeting.id, privacy: .public) by \(reason.rawValue, privacy: .public)")
+    }
+
+    private func projectCandidates(for projects: [Project]) -> [ProjectCandidate] {
+        var descriptor = FetchDescriptor<Meeting>(
+            predicate: #Predicate { $0.project != nil },
+            sortBy: [SortDescriptor(\.startDate, order: .reverse)]
+        )
+        descriptor.fetchLimit = Self.suggestionHistory
+        let filed = (try? context.fetch(descriptor)) ?? []
+        var byProject: [UUID: [MeetingProfile]] = [:]
+        for meeting in filed {
+            guard let projectID = meeting.project?.id else { continue }
+            byProject[projectID, default: []].append(meeting.profile)
+        }
+        return projects
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .map { ProjectCandidate(project: $0.ref, meetings: byProject[$0.id] ?? []) }
+    }
+
+    /// Once one occurrence of a recurring meeting is filed, the other unfiled occurrences get
+    /// the same project as a series suggestion. No model and no embeddings, so this is cheap
+    /// enough to run on every filing. The caller saves.
+    private func suggestSeries(of meeting: Meeting, into project: Project) {
+        guard settings.suggestProjects, let event = meeting.calendarEventID, !event.isEmpty else { return }
+        let eventID: String? = event
+        let meetingID = meeting.id
+        let projectID = project.id
+        let descriptor = FetchDescriptor<Meeting>(
+            predicate: #Predicate { $0.calendarEventID == eventID },
+            sortBy: [SortDescriptor(\.startDate, order: .reverse)]
+        )
+        let siblings = ((try? context.fetch(descriptor)) ?? [])
+            .filter { $0.id != meetingID && canSuggestProject(for: $0) && !$0.declinedProjectIDs.contains(projectID) }
+            .prefix(Self.seriesFollowUpLimit)
+        for sibling in siblings {
+            sibling.suggestedProjectID = projectID
+            sibling.suggestionReasonRaw = ProjectSuggestionReason.series.rawValue
+        }
     }
 
     // MARK: - Dock presence
@@ -973,5 +1301,9 @@ final class StoreCorpus: MeetingLibrary {
         var descriptor = FetchDescriptor<Meeting>(predicate: #Predicate { $0.id == meetingID })
         descriptor.fetchLimit = 1
         return Set((try? container.mainContext.fetch(descriptor).first)?.completedActionItems ?? [])
+    }
+
+    @MainActor func projects() async -> [ProjectRef] {
+        ((try? container.mainContext.fetch(FetchDescriptor<Project>())) ?? []).map(\.ref)
     }
 }

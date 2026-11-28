@@ -79,6 +79,17 @@ Downloading them from Hugging Face is the only time they use the network.
   Speaker 2 and so on. Click a name to rename that speaker for the meeting;
   summaries, chat and exports use the name too.
 
+### Projects
+
+- Group meetings into projects, each with a color and a symbol. Projects
+  show up in the library sidebar. Drag a meeting onto one, or use the project
+  chip under the title, the Move to Project menu or Meeting > Choose Project…
+- For a meeting that isn't in a project, Memoir may suggest one: an "Add to"
+  chip with a sparkle appears under the title, and in the menu bar window right
+  after a recording. Click it to accept, or click the x and it won't come back.
+  It's based on recurring calendar events, attendees and topics, all worked out
+  on your Mac. Settings has a switch to turn it off.
+
 ### Ask Memoir
 
 ![Ask Memoir answering a question across all meetings, with timestamps pointing into the transcript](docs/images/ask-memoir.png)
@@ -111,6 +122,9 @@ the one part of Memoir where meeting content leaves your Mac.
 | Play / pause the recording | <kbd>Space</kbd> |
 | Export as Markdown | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>E</kbd> |
 | Reveal in Finder | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>R</kbd> |
+| New Project | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>N</kbd> |
+| Choose Project… | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>P</kbd> |
+| Add to Suggested Project | <kbd>⌃</kbd><kbd>⌘</kbd><kbd>M</kbd> |
 | Delete meeting | <kbd>Delete</kbd> in the meeting list |
 | New conversation in a chat | <kbd>⌘</kbd><kbd>K</kbd> |
 | Ask Memoir (menu bar window) | <kbd>⌘</kbd><kbd>K</kbd> |

@@ -12,6 +12,7 @@ nonisolated enum MeetingExporter {
         summary: MeetingSummary?,
         lines: [TranscriptLine],
         completedActionItems: Set<String> = [],
+        project: String? = nil,
         locale: Locale = .current,
         timeZone: TimeZone = .current
     ) -> String {
@@ -21,6 +22,9 @@ nonisolated enum MeetingExporter {
         out.append("- **Date:** \(date.formatted(dateStyle))")
         if duration > 0 {
             out.append("- **Duration:** \(LibraryFormat.length(duration, locale: locale))")
+        }
+        if let project {
+            out.append("- **Project:** \(project)")
         }
         if !attendees.isEmpty {
             out.append("- **Attendees:** \(attendees.joined(separator: ", "))")
@@ -87,7 +91,8 @@ extension MeetingExporter {
             attendees: meeting.attendees,
             summary: meeting.summary,
             lines: meeting.sortedLines,
-            completedActionItems: Set(meeting.completedActionItems)
+            completedActionItems: Set(meeting.completedActionItems),
+            project: meeting.project?.name
         )
     }
 }

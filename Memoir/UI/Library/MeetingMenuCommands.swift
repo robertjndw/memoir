@@ -11,6 +11,13 @@ struct FocusedMeeting {
     let rename: () -> Void
     /// Shows the transcript and puts the cursor in its find field.
     let find: () -> Void
+    /// Opens the project picker on the header chip.
+    let chooseProject: () -> Void
+    /// The project Memoir proposes, nil when the meeting is filed or nothing fits.
+    let suggestion: ProjectMenuItem?
+
+    /// The projects for the Move to Project menu.
+    var projects: [ProjectMenuItem] { commands.projects }
 }
 
 extension FocusedValues {
@@ -52,12 +59,46 @@ struct MeetingMenuCommands: Commands {
             .keyboardShortcut("r", modifiers: [.command, .shift])
             .disabled(focused == nil)
             Divider()
+            if let focused {
+                MoveToProjectMenu(meeting: focused.meeting, commands: focused.commands, suggestion: focused.suggestion)
+            } else {
+                Menu("Move to Project") {}
+                    .disabled(true)
+            }
+            // Mail's shortcut for Move to Predicted Mailbox.
+            Button("Add to Suggested Project") {
+                if let focused, let suggestion = focused.suggestion {
+                    focused.commands.move(focused.meeting, suggestion.id)
+                }
+            }
+            .keyboardShortcut("m", modifiers: [.command, .control])
+            .disabled(focused?.suggestion == nil)
+            // Not "Move to Project…" as well, which would sit right under the submenu of the
+            // same name.
+            Button("Choose Project…") { focused?.chooseProject() }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(focused == nil)
+            Divider()
             // No shortcut: Command-Delete has to keep deleting to the start of the line in text fields.
             // The Delete key works in the list.
             Button("Delete Meeting…") {
                 if let focused { focused.commands.delete(focused.meeting) }
             }
             .disabled(focused == nil || focused?.isActive == true)
+        }
+    }
+}
+
+/// File menu commands of the library window.
+struct LibraryMenuCommands: Commands {
+    @FocusedValue(\.libraryActions) private var library
+
+    var body: some Commands {
+        // The library is a single Window, so there is no New Window item to keep.
+        CommandGroup(replacing: .newItem) {
+            Button("New Project") { library?.newProject() }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(library == nil)
         }
     }
 }

@@ -3,6 +3,9 @@ import SwiftUI
 
 struct ChatView: View {
     let scope: ChatScope
+    /// Shown in the empty state of a project chat. Passed in rather than looked up, so a
+    /// rename shows up right away.
+    var projectName: String? = nil
     /// Called when the user clicks a `[mm:ss]` citation. Nil where there is nothing to seek.
     var onSeek: ((TimeInterval) -> Void)?
 
@@ -13,16 +16,23 @@ struct ChatView: View {
         ChatPane(
             controller: model.chat(for: scope),
             availability: model.intelligenceAvailability,
-            onSeek: scope == .library ? nil : onSeek
+            projectName: projectName,
+            onSeek: isMeeting ? onSeek : nil
         )
         .id(scope)
         .onAppear { model.refresh() }
+    }
+
+    /// Only a meeting chat cites positions in one recording that a click could seek to.
+    private var isMeeting: Bool {
+        if case .meeting = scope { true } else { false }
     }
 }
 
 private struct ChatPane: View {
     let controller: ChatController
     let availability: IntelligenceAvailability
+    let projectName: String?
     let onSeek: ((TimeInterval) -> Void)?
 
     @State private var draft = ""
@@ -43,9 +53,11 @@ private struct ChatPane: View {
     }
 
     /// In a meeting the toolbar belongs to the meeting (export, delete, ...), so a conversation
-    /// action there would read as one of those. Ask Memoir is its own window content, so its
-    /// reset lives in the toolbar like a compose button.
-    private var resetsFromToolbar: Bool { controller.scope == .library }
+    /// action there would read as one of those. Ask Memoir and a project chat are the detail
+    /// column's own content, so their reset lives in the toolbar like a compose button.
+    private var resetsFromToolbar: Bool {
+        if case .meeting = controller.scope { false } else { true }
+    }
 
     var body: some View {
         Group {
@@ -56,7 +68,7 @@ private struct ChatPane: View {
                     onSeek: onSeek
                 )
             } else if isAvailable {
-                ChatEmptyState(scope: controller.scope, isEnabled: true, ask: controller.send)
+                ChatEmptyState(scope: controller.scope, projectName: projectName, isEnabled: true, ask: controller.send)
             } else {
                 IntelligenceUnavailableView(availability: availability)
             }
@@ -160,6 +172,30 @@ private struct ChatPane: View {
     NavigationStack {
         ChatView(scope: .library, onSeek: nil)
             .navigationTitle("Ask Memoir")
+    }
+    .environment(model)
+    .modelContainer(model.container)
+    .frame(width: 640, height: 520)
+}
+
+#Preview("Project chat, conversation") {
+    @Previewable @State var model = AppModel.preview(samples: true) { model in
+        let project = model.previewMeeting("Design Review").project
+        let question = ChatMessage(role: .user, text: "Where does this project stand?")
+        let answer = ChatMessage(
+            role: .assistant,
+            text: "The redesign launches on the first Monday of next month (Design Review, today). Maya updates the prototype before then.",
+            date: .now.addingTimeInterval(1)
+        )
+        for message in [question, answer] {
+            model.context.insert(message)
+            message.project = project
+        }
+    }
+    let project = model.previewMeeting("Design Review").project
+    NavigationStack {
+        ChatView(scope: .project(project?.id ?? UUID()), projectName: project?.name, onSeek: nil)
+            .navigationTitle("Ask \(project?.name ?? "")")
     }
     .environment(model)
     .modelContainer(model.container)

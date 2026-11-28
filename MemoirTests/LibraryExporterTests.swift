@@ -7,10 +7,12 @@ struct LibraryExporterTests {
     private let zone = TimeZone(identifier: "UTC")!
     private let date = Date(timeIntervalSince1970: 1_700_000_000)
 
-    private func export(summary: MeetingSummary?, lines: [TranscriptLine], attendees: [String] = ["Maya", "Jonas"]) -> String {
+    private func export(
+        summary: MeetingSummary?, lines: [TranscriptLine], attendees: [String] = ["Maya", "Jonas"], project: String? = nil
+    ) -> String {
         MeetingExporter.markdown(
             title: "Design Review", date: date, duration: 65 * 60, attendees: attendees,
-            summary: summary, lines: lines, locale: locale, timeZone: zone
+            summary: summary, lines: lines, project: project, locale: locale, timeZone: zone
         )
     }
 
@@ -33,6 +35,12 @@ struct LibraryExporterTests {
         #expect(text.contains("[00:05] **You:** Hello"))
         #expect(text.contains("[1:02:05] **Others:** Bye"))
         #expect(!text.contains("\u{2014}"))
+    }
+
+    @Test func projectLineFollowsTheDurationOnlyWhenThereIsAProject() {
+        let with = export(summary: nil, lines: [], project: "Fieldnote")
+        #expect(with.contains("- **Duration:** 1 hr, 5 min\n- **Project:** Fieldnote\n- **Attendees:** Maya, Jonas"))
+        #expect(!export(summary: nil, lines: []).contains("**Project:**"))
     }
 
     @Test func identifiedAndNamedSpeakersAreExported() {

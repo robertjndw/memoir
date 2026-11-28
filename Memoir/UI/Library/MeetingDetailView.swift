@@ -14,6 +14,7 @@ struct MeetingDetailView: View {
     /// user, which is the only case worth committing.
     @State private var titleBaseline = ""
     @State private var findRequested = false
+    @State private var isProjectPickerPresented = false
     @FocusState private var titleFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -86,7 +87,9 @@ struct MeetingDetailView: View {
             find: {
                 tab = .transcript
                 findRequested = true
-            }
+            },
+            chooseProject: { isProjectPickerPresented = true },
+            suggestion: model.suggestedProject(for: meeting).map(ProjectMenuItem.init)
         ))
         .navigationTitle(meeting.title)
         .task(id: PlayerKey(id: meeting.id, hasAudio: meeting.hasAudio, isRecording: isRecording)) {
@@ -159,6 +162,8 @@ struct MeetingDetailView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Attendees: \(meeting.attendees.formatted(.list(type: .and)))")
                 }
+                ProjectChip(meeting: meeting, isPickerPresented: $isProjectPickerPresented)
+                    .padding(.top, 4)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if isRecording {
@@ -255,6 +260,12 @@ private struct MoreMenu: View {
             Button("Rename", systemImage: "pencil", action: rename)
             Button("Export as Markdown…", systemImage: "square.and.arrow.down") { commands.export(meeting) }
             Button("Reveal in Finder", systemImage: "folder") { commands.reveal(meeting) }
+            MoveToProjectMenu(
+                meeting: meeting,
+                commands: commands,
+                suggestion: model.suggestedProject(for: meeting).map(ProjectMenuItem.init),
+                systemImage: "folder.badge.plus"
+            )
             if meeting.audioURL != nil {
                 Divider()
                 // Only offered when it can do something, so the menu doesn't advertise a
@@ -312,6 +323,14 @@ private struct MeetingPlaybackBar: View {
 #Preview("Summary") {
     @Previewable @State var model = AppModel.preview(samples: true)
     NavigationStack { MeetingDetailView(meeting: model.previewMeeting("Design Review")) }
+        .environment(model)
+        .modelContainer(model.container)
+        .frame(width: 760, height: 640)
+}
+
+#Preview("Suggested project") {
+    @Previewable @State var model = AppModel.preview(samples: true)
+    NavigationStack { MeetingDetailView(meeting: model.previewMeeting("Voice Note")) }
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 760, height: 640)

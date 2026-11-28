@@ -33,6 +33,16 @@ final class Meeting {
     /// Names the user gave to identified speakers, as JSON keyed by voice number. Optional
     /// with no default for the same lightweight migration as `mutedRangesData`.
     var speakerNamesData: Data?
+    /// Everything from here to the relationships is Optional with no default, for the same
+    /// lightweight migration as `mutedRangesData`. The inverse is declared on `Project`.
+    var project: Project?
+    /// The project Memoir proposes for this meeting. A plain ID rather than a second
+    /// relationship: once that project is deleted the ID just matches nothing.
+    var suggestedProjectID: UUID?
+    /// Why `suggestedProjectID` was proposed, for the chip's tooltip. Cleared with it.
+    var suggestionReasonRaw: String?
+    /// JSON, see `declinedProjectIDs`.
+    var declinedProjectIDsData: Data?
 
     @Relationship(deleteRule: .cascade, inverse: \TranscriptSegment.meeting)
     var segments: [TranscriptSegment] = []
@@ -78,6 +88,22 @@ final class Meeting {
         set { speakerNamesData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }
     }
 
+    /// Projects the user took this meeting out of, oldest first, so they are not suggested
+    /// for it again. May hold IDs of deleted projects, which is harmless.
+    var declinedProjectIDs: [UUID] {
+        get { declinedProjectIDsData.flatMap { try? JSONDecoder().decode([UUID].self, from: $0) } ?? [] }
+        set { declinedProjectIDsData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }
+    }
+
+    /// Nil without a suggestion, and for a reason a newer build stored.
+    var suggestionReason: ProjectSuggestionReason? {
+        suggestionReasonRaw.flatMap(ProjectSuggestionReason.init(rawValue:))
+    }
+
+    var profile: MeetingProfile {
+        MeetingProfile(digest: digest, calendarEventID: calendarEventID, hasCustomTitle: hasCustomTitle)
+    }
+
     /// Relationship arrays are unordered, so always read the transcript through this. It is
     /// also where lines get their speaker names.
     var sortedLines: [TranscriptLine] {
@@ -98,7 +124,7 @@ final class Meeting {
     var digest: MeetingDigest {
         MeetingDigest(
             id: id, title: title, date: startDate, duration: duration,
-            attendees: attendees, summary: summary
+            attendees: attendees, summary: summary, project: project?.ref
         )
     }
 }
@@ -136,8 +162,12 @@ final class ChatMessage {
     var roleRaw: String
     var text: String
     var date: Date
-    /// Nil for the library-wide "Ask Memoir" conversation.
+    /// A message belongs to a meeting, a project or neither. Neither is the library-wide
+    /// "Ask Memoir" conversation, which is why meetings and projects delete their messages
+    /// with them: a nullified message would turn up there.
     var meeting: Meeting?
+    /// Optional with no default so existing stores migrate. The inverse is on `Project`.
+    var project: Project?
 
     init(role: ChatTurn.Role, text: String, date: Date = .now, meeting: Meeting? = nil) {
         id = UUID()
@@ -184,7 +214,7 @@ nonisolated enum RecordingFiles {
 
 extension ModelContainer {
     private static var memoirSchema: Schema {
-        Schema([Meeting.self, TranscriptSegment.self, ChatMessage.self])
+        Schema([Meeting.self, TranscriptSegment.self, ChatMessage.self, Project.self])
     }
 
     /// The on-disk store goes through `openMemoirStore`, which can ask the user what to do
@@ -205,11 +235,17 @@ extension ModelContainer {
     }
 
     static func memoirOnDisk() throws -> ModelContainer {
-        try FileManager.default.createDirectory(at: RecordingFiles.baseDirectory, withIntermediateDirectories: true)
+        try memoir(at: RecordingFiles.storeURL)
+    }
+
+    /// Opens or creates the store at `url`, migrating it to the current schema. Separate from
+    /// `memoirOnDisk` so tests can open an old store the same way the app does.
+    static func memoir(at url: URL) throws -> ModelContainer {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let schema = memoirSchema
         return try ModelContainer(
             for: schema,
-            configurations: [ModelConfiguration(schema: schema, url: RecordingFiles.storeURL)]
+            configurations: [ModelConfiguration(schema: schema, url: url)]
         )
     }
 

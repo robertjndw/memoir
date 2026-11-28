@@ -6,6 +6,7 @@ struct MeetingListView: View {
     @Binding var selection: UUID?
     /// Owned by `MeetingsColumn`, which also hosts the search field so it survives layout switches.
     var searchText: String = ""
+    var emptyState = MeetingsEmptyState.noRecordings
 
     @Environment(\.meetingCommands) private var commands
     @Environment(\.calendar) private var calendar
@@ -16,7 +17,7 @@ struct MeetingListView: View {
             ForEach(MeetingGrouping.groups(filtered, calendar: calendar)) { group in
                 Section(MeetingGrouping.title(for: group.day, calendar: calendar)) {
                     ForEach(group.meetings) { meeting in
-                        MeetingRow(meeting: meeting)
+                        MeetingRow(meeting: meeting, isSelected: selection == meeting.id)
                             .tag(meeting.id)
                             .meetingActions(for: meeting)
                     }
@@ -30,11 +31,7 @@ struct MeetingListView: View {
         }
         .overlay {
             if meetings.isEmpty {
-                ContentUnavailableView(
-                    "No Recordings",
-                    systemImage: "waveform",
-                    description: Text("Click the Memoir icon in the menu bar and choose Start Recording to capture your first meeting.")
-                )
+                emptyState.view
             } else if filtered.isEmpty {
                 ContentUnavailableView.search(text: searchText)
             }

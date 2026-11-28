@@ -86,20 +86,19 @@ actor RetrievalIndex {
         query: String,
         from: Date?,
         to: Date?,
+        project: UUID? = nil,
         budget: Int,
         estimator: TokenEstimator,
         maxMeetings: Int = 4,
         passagesPerMeeting: Int = 3,
         includeIDs: Bool = false
     ) async -> String {
-        let meetings = await digests().filter { Self.isInRange($0.date, from: from, to: to) }
+        let meetings = await digests().filter {
+            Self.isInRange($0.date, from: from, to: to) && (project == nil || $0.project?.id == project)
+        }
         guard !meetings.isEmpty else { return "There are no recorded meetings in that date range." }
 
-        // Meeting-level text: what the meeting was about.
-        let meetingTexts = meetings.map { meeting in
-            [meeting.title, meeting.attendees.joined(separator: " "), meeting.summary.map(Prompts.summaryText) ?? ""]
-                .joined(separator: "\n")
-        }
+        let meetingTexts = meetings.map { Self.meetingText($0) }
         let queryVector = vector(for: query, sampleText: meetingTexts.joined(separator: " "))
         let meetingVectors = queryVector == nil ? [] : meetingTexts.map { embedding(for: $0)?.vector(for: $0) }
         let meetingHits = PassageRanker.rank(
@@ -216,6 +215,38 @@ actor RetrievalIndex {
         if let from, date < from { return false }
         if let to, date > to { return false }
         return true
+    }
+
+    /// Meeting-level text: what the meeting was about. Topic comparisons leave the attendees
+    /// out, since project suggestions weigh the people on their own.
+    nonisolated static func meetingText(_ meeting: MeetingDigest, includingAttendees: Bool = true) -> String {
+        var parts = [meeting.title]
+        if includingAttendees { parts.append(meeting.attendees.joined(separator: " ")) }
+        parts.append(meeting.summary.map(Prompts.summaryText) ?? "")
+        return parts.joined(separator: "\n")
+    }
+
+    // MARK: Similarity
+
+    /// Embedding every filed meeting of a large library would hold up the suggestion, and the
+    /// recent meetings are the ones that say most about where a project stands.
+    nonisolated static let maximumSimilarityMeetings = 150
+
+    /// How close each of `others` is to `meeting` in topic, keyed by meeting id, on the same
+    /// 0...1 scale as library search. Only the most recent `maximumSimilarityMeetings` of
+    /// `others` are compared; the rest are missing from the result.
+    func similarities(of meeting: MeetingDigest, to others: [MeetingDigest]) -> [UUID: Double] {
+        let compared = Array(others
+            .filter { $0.id != meeting.id }
+            .sorted { $0.date > $1.date }
+            .prefix(Self.maximumSimilarityMeetings))
+        guard !compared.isEmpty else { return [:] }
+        let query = Self.meetingText(meeting, includingAttendees: false)
+        let texts = compared.map { Self.meetingText($0, includingAttendees: false) }
+        let queryVector = vector(for: query, sampleText: texts.joined(separator: " "))
+        let vectors = queryVector == nil ? [] : texts.map { embedding(for: $0)?.vector(for: $0) }
+        let hits = PassageRanker.rank(query: query, passages: texts, queryVector: queryVector, passageVectors: vectors)
+        return Dictionary(uniqueKeysWithValues: hits.map { (compared[$0.index].id, $0.score) })
     }
 
     // MARK: Helpers

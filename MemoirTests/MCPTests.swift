@@ -7,10 +7,31 @@ import Testing
 private nonisolated struct FakeLibrary: MeetingLibrary {
     var corpus = IntelligenceFixtures.corpus()
     var completed: [UUID: Set<String>] = [:]
+    var extraProjects: [ProjectRef] = []
 
     func meetings() async -> [MeetingDigest] { await corpus.meetings() }
     func lines(of meetingID: UUID) async -> [TranscriptLine] { await corpus.lines(of: meetingID) }
     func completedActionItems(of meetingID: UUID) async -> Set<String> { completed[meetingID] ?? [] }
+    func projects() async -> [ProjectRef] {
+        Array(Set(corpus.digests.compactMap(\.project)).union(extraProjects))
+    }
+}
+
+private let fieldnote = ProjectRef(id: UUID(), name: "Fieldnote")
+private let hiring = ProjectRef(id: UUID(), name: "Hiring")
+
+/// The release meeting is in Fieldnote, the hiring one in Hiring, the third in none.
+private func projectLibrary(extra: [ProjectRef] = []) -> FakeLibrary {
+    var library = FakeLibrary()
+    library.extraProjects = extra
+    for index in library.corpus.digests.indices {
+        switch library.corpus.digests[index].id {
+        case IntelligenceFixtures.releaseID: library.corpus.digests[index].project = fieldnote
+        case IntelligenceFixtures.hiringID: library.corpus.digests[index].project = hiring
+        default: break
+        }
+    }
+    return library
 }
 
 private func makeSession(_ library: FakeLibrary = FakeLibrary()) -> MCPSession {
@@ -85,7 +106,7 @@ private extension JSONValue {
     @Test func toolsListDescribesReadOnlyTools() async throws {
         let response = try #require(try await send(makeSession(), request(2, "tools/list")))
         let tools = try #require(response["result"]?["tools"]).arrayElements
-        #expect(tools.compactMap { $0["name"]?.stringValue } == ["list_meetings", "search_meetings", "get_meeting"])
+        #expect(tools.compactMap { $0["name"]?.stringValue } == ["list_meetings", "search_meetings", "list_projects", "get_meeting"])
         for tool in tools {
             #expect(tool["inputSchema"]?["type"] == "object")
             #expect(tool["annotations"]?["readOnlyHint"] == true)
@@ -93,7 +114,7 @@ private extension JSONValue {
             #expect(tool["description"]?.stringValue?.isEmpty == false)
         }
         #expect(tools[1]["inputSchema"]?["required"] == ["query"])
-        #expect(tools[2]["inputSchema"]?["required"] == ["id"])
+        #expect(tools[3]["inputSchema"]?["required"] == ["id"])
     }
 
     @Test func unknownMethodIsMethodNotFound() async throws {
@@ -165,6 +186,93 @@ private extension JSONValue {
         let future = try await callTool(session, "list_meetings", ["from": "2999-01-01"])
         #expect(!future.isError)
         #expect(future.text == "There are no recorded meetings since 2999-01-01.")
+    }
+
+    @Test func projectLineShowsInListAndHeaderOnlyWhenSet() async throws {
+        let session = makeSession(projectLibrary())
+        let list = try await callTool(session, "list_meetings", [:]).text
+        #expect(list.contains("  project: Fieldnote\n"))
+        #expect(list.components(separatedBy: "  project: ").count == 3)
+
+        let header = try await callTool(session, "get_meeting", ["id": .string(IntelligenceFixtures.releaseID.uuidString)]).text
+        #expect(header.contains("\nproject: Fieldnote\n"))
+        let none = try await callTool(session, "get_meeting", ["id": .string(IntelligenceFixtures.customerID.uuidString)]).text
+        #expect(!none.contains("project:"))
+        #expect(!(try await callTool(makeSession(), "list_meetings", [:]).text.contains("project:")))
+    }
+
+    @Test func projectFilterAcceptsNameOrId() async throws {
+        let session = makeSession(projectLibrary())
+        let byName = try await callTool(session, "list_meetings", ["project": "fIELDNOTE"])
+        #expect(!byName.isError)
+        #expect(byName.text.hasPrefix("1 meeting in project \"fIELDNOTE\", newest first:"))
+        #expect(byName.text.contains("Fieldnote 2.3 release planning"))
+        #expect(!byName.text.contains("Android hiring sync"))
+
+        let byID = try await callTool(session, "list_meetings", ["project": .string(hiring.id.uuidString.lowercased())])
+        #expect(byID.text.contains("Android hiring sync"))
+        #expect(!byID.text.contains("Fieldnote 2.3"))
+
+        let search = try await callTool(session, "search_meetings", ["query": "Aiko salary offer", "project": "Fieldnote"])
+        #expect(!search.isError)
+        #expect(!search.text.contains("Android hiring sync"))
+        let inProject = try await callTool(session, "search_meetings", ["query": "Aiko salary offer", "project": "Hiring"])
+        #expect(inProject.text.hasPrefix("\"Android hiring sync\""))
+    }
+
+    @Test func emptyProjectSaysSo() async throws {
+        let empty = ProjectRef(id: UUID(), name: "Empty")
+        let result = try await callTool(makeSession(projectLibrary(extra: [empty])), "list_meetings", ["project": "Empty"])
+        #expect(!result.isError)
+        #expect(result.text == "There are no recorded meetings in project \"Empty\".")
+    }
+
+    @Test func unknownProjectIsToolErrorListingTheNames() async throws {
+        let session = makeSession(projectLibrary())
+        for (tool, arguments) in [
+            ("list_meetings", ["project": "Nope"] as JSONValue),
+            ("search_meetings", ["query": "budget", "project": "Nope"]),
+        ] {
+            let result = try await callTool(session, tool, arguments)
+            #expect(result.isError)
+            #expect(result.text == "\"Nope\" is not a project name or id. Projects: \"Fieldnote\", \"Hiring\".")
+        }
+        let none = try await callTool(makeSession(), "list_meetings", ["project": "Nope"])
+        #expect(none.text == "\"Nope\" is not a project name or id. There are no projects.")
+    }
+
+    @Test func duplicateProjectNamesAskForTheId() async throws {
+        let twin = ProjectRef(id: UUID(), name: "fieldnote")
+        let result = try await callTool(makeSession(projectLibrary(extra: [twin])), "list_meetings", ["project": "Fieldnote"])
+        #expect(result.isError)
+        #expect(result.text.contains(twin.id.uuidString))
+        #expect(result.text.contains(fieldnote.id.uuidString))
+    }
+
+    @Test func listProjectsShowsNamesIdsAndCounts() async throws {
+        let empty = ProjectRef(id: UUID(), name: "Empty")
+        let (text, isError) = try await callTool(makeSession(projectLibrary(extra: [empty])), "list_projects", [:])
+        #expect(!isError)
+        #expect(text == "3 projects:\n\n- Empty\n  id: \(empty.id.uuidString)\n  meetings: 0\n- Fieldnote\n  id: \(fieldnote.id.uuidString)\n  meetings: 1\n- Hiring\n  id: \(hiring.id.uuidString)\n  meetings: 1")
+        let none = try await callTool(makeSession(), "list_projects", [:])
+        #expect(none.text == "There are no projects.")
+    }
+
+    @MainActor @Test func storeCorpusListsProjectsWithoutMeetings() async throws {
+        let container = ModelContainer.memoir(inMemory: true)
+        let project = Project(name: "Fieldnote", color: .blue)
+        let meeting = Meeting(title: "Kickoff", hasCustomTitle: true)
+        meeting.status = .ready
+        meeting.project = project
+        container.mainContext.insert(project)
+        container.mainContext.insert(Project(name: "Empty", color: .green))
+        container.mainContext.insert(meeting)
+
+        let tools = MCPTools(library: StoreCorpus(container: container))
+        let text = await tools.listProjects().text
+        #expect(text.contains("- Fieldnote\n  id: \(project.id.uuidString)\n  meetings: 1"))
+        #expect(text.contains("- Empty"))
+        #expect(await tools.getMeeting(id: meeting.id.uuidString, includeTranscript: false, query: nil).text.contains("project: Fieldnote"))
     }
 
     @Test func invalidDayIsToolError() async throws {
@@ -349,6 +457,7 @@ private nonisolated final class CountingLibrary: MeetingLibrary, @unchecked Send
         return await corpus.lines(of: meetingID)
     }
     func completedActionItems(of meetingID: UUID) async -> Set<String> { [] }
+    func projects() async -> [ProjectRef] { [] }
 }
 
 private nonisolated final class MutableLibrary: MeetingLibrary, @unchecked Sendable {
@@ -359,6 +468,7 @@ private nonisolated final class MutableLibrary: MeetingLibrary, @unchecked Senda
     func meetings() async -> [MeetingDigest] { lock.withLock { digests } }
     func lines(of meetingID: UUID) async -> [TranscriptLine] { [] }
     func completedActionItems(of meetingID: UUID) async -> Set<String> { [] }
+    func projects() async -> [ProjectRef] { [] }
 }
 
 @Suite struct MCPLineBufferTests {
@@ -493,7 +603,7 @@ private nonisolated func offPool<T: Sendable>(_ body: @escaping @Sendable () thr
 
         let responses = try await first.readLines(2)
         #expect(try JSONValue.parse(responses[0])["id"] == .int(1))
-        #expect(try JSONValue.parse(responses[1])["result"]?["tools"]?.arrayElements.count == 3)
+        #expect(try JSONValue.parse(responses[1])["result"]?["tools"]?.arrayElements.count == 4)
         let ping = try await second.readLines(1)
         #expect(try JSONValue.parse(ping[0])["id"] == .int(5))
 
