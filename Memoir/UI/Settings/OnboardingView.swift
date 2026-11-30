@@ -6,14 +6,24 @@ struct OnboardingView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum Step: Int, CaseIterable {
-        case welcome, microphone, systemAudio, calendar, notifications, speech, ready
+    enum Step: Int, CaseIterable {
+        case welcome, microphone, systemAudio, calendar, notifications, speech, languageModel, customModel, ready
     }
 
-    @State private var step = Step.welcome
+    /// The steps this run goes through. The server details only come up for a custom model.
+    private var steps: [Step] {
+        Step.allCases.filter { $0 != .customModel || model.settings.intelligenceProvider == .custom }
+    }
+
+    @State private var step: Step
     @State private var goingForward = true
     @State private var permissions = Permissions()
     @State private var speech = SpeechModelController()
+
+    /// Previews start further in. The app always starts at the welcome.
+    init(startingAt step: Step = .welcome) {
+        _step = State(initialValue: step)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,6 +43,7 @@ struct OnboardingView: View {
         .animation(.smooth(duration: 0.3), value: permissions.calendarRefused)
         .animation(.smooth(duration: 0.3), value: permissions.notifications)
         .animation(.smooth(duration: 0.3), value: speech.status)
+        .animation(.smooth(duration: 0.3), value: model.settings.intelligenceProvider)
         .sensoryFeedback(.success, trigger: grantedCount)
         .task {
             permissions.bind(calendar: model.services.calendar)
@@ -62,7 +73,9 @@ struct OnboardingView: View {
     }
 
     private func go(_ delta: Int) {
-        guard let next = Step(rawValue: step.rawValue + delta) else { return }
+        let steps = steps
+        guard let index = steps.firstIndex(of: step), steps.indices.contains(index + delta) else { return }
+        let next = steps[index + delta]
         goingForward = delta > 0
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
             step = next
@@ -82,7 +95,7 @@ struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     point("person.2.wave.2.fill", "Records both sides", "Your microphone and the other participants, kept as separate voices.")
                     point("text.quote", "Transcribes and summarizes on this Mac", "Apple's on-device speech and language models do the work.")
-                    point("lock.shield.fill", "Nothing leaves your device", "No accounts, no servers, no uploads.")
+                    point("lock.shield.fill", "Nothing leaves your device", "No accounts and no uploads, unless you bring a language model of your own.")
                 }
             }
 
@@ -174,6 +187,43 @@ struct OnboardingView: View {
                 speechContent
             }
 
+        case .languageModel:
+            StepLayout(
+                symbol: "sparkles",
+                title: "Summaries and Chat",
+                message: "Choose what writes your summaries and answers your questions. You can change this later in Settings."
+            ) {
+                VStack(spacing: 10) {
+                    choice(.appleIntelligence, "apple.intelligence", "Apple Intelligence", appleIntelligenceLine)
+                    choice(.custom, "server.rack", "Your own model", "Any OpenAI-compatible server, such as OpenAI, Ollama or LM Studio. Transcripts are sent to it.")
+                    choice(.off, "text.badge.xmark", "No summaries", "Memoir only records and transcribes.")
+                }
+            }
+
+        case .customModel:
+            StepLayout(
+                symbol: "server.rack",
+                title: "Your Model",
+                message: "Tell Memoir where your model runs. Recordings stay on this Mac. Transcripts, meeting titles and attendee names are sent to this server."
+            ) {
+                VStack(spacing: 6) {
+                    Form {
+                        CustomModelFields(settings: model.settings, showsContextWindow: false)
+                    }
+                    .formStyle(.grouped)
+                    .scrollDisabled(true)
+                    .fixedSize(horizontal: false, vertical: true)
+                    // The form has its own margins. StepLayout centers text, which would
+                    // center the form's labels and values too.
+                    .padding(.horizontal, -20)
+                    .multilineTextAlignment(.leading)
+
+                    Text("You can also skip this and finish it in Settings > Intelligence.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
         case .ready:
             StepLayout(
                 symbol: "checkmark.circle.fill",
@@ -181,7 +231,7 @@ struct OnboardingView: View {
                 message: "Memoir lives in the menu bar. Click its icon to start a recording or open your library."
             ) {
                 VStack(alignment: .leading, spacing: 16) {
-                    point("sparkles", "Apple Intelligence", intelligenceLine)
+                    point("sparkles", "Summaries and chat", intelligenceLine)
                     point("person.wave.2.fill", "Tell people they are being recorded", "Laws on recording consent vary, so let participants know.")
                 }
             }
@@ -227,12 +277,42 @@ struct OnboardingView: View {
         }
     }
 
+    /// Detail text of the Apple Intelligence card. Its state is only known while it is the
+    /// selected model, so that is when a Mac that cannot use it says so.
+    private var appleIntelligenceLine: String {
+        guard model.settings.intelligenceProvider == .appleIntelligence else {
+            return "Runs on this Mac. Nothing is sent anywhere."
+        }
+        return switch model.intelligenceAvailability {
+        case .deviceNotEligible: "Not supported on this Mac."
+        case .appleIntelligenceNotEnabled: "Runs on this Mac. Turn on Apple Intelligence in System Settings to use it."
+        case .modelNotReady: "Runs on this Mac. It is still getting ready, and summaries will work once it finishes."
+        case .available, .turnedOff, .notConfigured: "Runs on this Mac. Nothing is sent anywhere."
+        }
+    }
+
+    private func choice(_ provider: IntelligenceProvider, _ symbol: String, _ title: LocalizedStringKey, _ detail: String) -> some View {
+        ChoiceRow(
+            symbol: symbol,
+            title: title,
+            detail: LocalizedStringResource(stringLiteral: detail),
+            isSelected: model.settings.intelligenceProvider == provider
+        ) {
+            model.settings.intelligenceProvider = provider
+        }
+    }
+
     private var intelligenceLine: String {
         switch model.intelligenceAvailability {
-        case .available: "Available. Summaries and chat run on this Mac."
-        case .appleIntelligenceNotEnabled: "Turned off. Enable it in System Settings to get summaries."
-        case .modelNotReady: "Still preparing. Summaries will work once it finishes."
-        case .deviceNotEligible: "Not supported on this Mac. Recording and transcripts still work."
+        case .available:
+            model.settings.intelligenceProvider == .custom
+                ? "Your own model writes summaries and answers questions."
+                : "Apple Intelligence is available. Summaries and chat run on this Mac."
+        case .appleIntelligenceNotEnabled: "Apple Intelligence is turned off. Enable it in System Settings to get summaries."
+        case .modelNotReady: "Apple Intelligence is still preparing. Summaries will work once it finishes."
+        case .deviceNotEligible: "Apple Intelligence is not supported on this Mac. Recording and transcripts still work, and you can use a model of your own in Settings."
+        case .turnedOff: "Turned off. You can choose a language model in Settings."
+        case .notConfigured: "Your own model is not set up yet. Finish it in Settings."
         }
     }
 
@@ -268,7 +348,7 @@ struct OnboardingView: View {
                 .disabled(step == .welcome)
 
             Spacer()
-            PageDots(count: Step.allCases.count, current: step.rawValue)
+            PageDots(count: steps.count, current: steps.firstIndex(of: step) ?? 0)
             Spacer()
 
             if (step == .calendar && !permissions.calendarGranted)
@@ -380,6 +460,46 @@ private struct AppIconHero: View {
     }
 }
 
+/// One of a few options to pick from, laid out like the points on the welcome step.
+private struct ChoiceRow: View {
+    let symbol: String
+    let title: LocalizedStringKey
+    let detail: LocalizedStringResource
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: symbol)
+                    .font(.title2)
+                    .foregroundStyle(.tint)
+                    .frame(width: 32)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    Text(detail)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title2)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(isSelected ? AnyShapeStyle(.tint.opacity(0.12)) : AnyShapeStyle(.quaternary.opacity(0.5)), in: .rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.tint.opacity(isSelected ? 0.6 : 0), lineWidth: 1))
+            .contentShape(.rect(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
 private struct GrantedBadge: View {
     let text: LocalizedStringKey
 
@@ -413,6 +533,18 @@ private struct PageDots: View {
 #Preview("Onboarding") {
     @Previewable @State var model = AppModel.preview()
     OnboardingView()
+        .environment(model)
+}
+
+#Preview("Language model") {
+    @Previewable @State var model = AppModel.preview()
+    OnboardingView(startingAt: .languageModel)
+        .environment(model)
+}
+
+#Preview("Custom model") {
+    @Previewable @State var model = AppModel.preview { $0.settings.intelligenceProvider = .custom }
+    OnboardingView(startingAt: .customModel)
         .environment(model)
 }
 #endif

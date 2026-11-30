@@ -138,7 +138,10 @@ final class AppModel {
         self.container = container
         self.services = services
         mcpServer = MCPServer(library: StoreCorpus(container: container))
+        services.intelligence.configure(settings.intelligenceConfiguration)
         intelligenceAvailability = services.intelligence.availability
+        // Set here and not in `activate`, so previews and tests follow the setting too.
+        settings.intelligenceChanged = { [weak self] in self?.updateIntelligence() }
     }
 
     var isRecording: Bool {
@@ -196,6 +199,16 @@ final class AppModel {
         upcomingMeeting = settings.detectCalendar && services.calendar.hasAccess
             ? services.calendar.next(within: 8 * 3600)
             : nil
+    }
+
+    /// The user picked another language model or changed its server.
+    private func updateIntelligence() {
+        services.intelligence.configure(settings.intelligenceConfiguration)
+        refresh()
+        // A session keeps the model it was made with, so every chat starts a new one.
+        for chat in chats.values {
+            chat.invalidateSession()
+        }
     }
 
     private func updateMCPServer() {
@@ -429,7 +442,7 @@ final class AppModel {
                     await summarize(meeting)
                 }
                 // A summary runs the suggestion itself. Without one, people and title still
-                // work, which matters most where Apple Intelligence is not available.
+                // work, which matters most where no language model is available.
                 if isStored(meeting), meeting.summary == nil {
                     await suggestProject(for: meeting)
                 }

@@ -317,6 +317,62 @@ nonisolated enum IntelligenceAvailability: Sendable, Equatable {
     case deviceNotEligible
     case appleIntelligenceNotEnabled
     case modelNotReady
+    /// The user chose to do without a language model.
+    case turnedOff
+    /// A custom model is selected, but its server or model name is still missing.
+    case notConfigured
+}
+
+/// Which language model writes summaries, answers in chat and settles project suggestions.
+/// Stored by raw value in the user defaults, so never rename a case.
+nonisolated enum IntelligenceProvider: String, Sendable, CaseIterable, Identifiable {
+    /// No summaries and no chat.
+    case off
+    /// The on-device system model.
+    case appleIntelligence
+    /// A server the user brings, speaking the OpenAI chat completions API.
+    case custom
+
+    var id: String { rawValue }
+}
+
+/// The server behind `IntelligenceProvider.custom`.
+nonisolated struct CustomModelConfiguration: Sendable, Equatable {
+    static let defaultContextSize = 32_000
+    /// The sizes Settings offers. The small ones are for models running on this Mac.
+    static let contextSizes = [8_000, 16_000, 32_000, 64_000, 128_000, 256_000]
+    /// Below this the budgets leave no room for a transcript next to the instructions.
+    static let minimumContextSize = 2_000
+
+    /// Up to and including the version segment, for example `https://api.openai.com/v1`.
+    var baseURL = ""
+    /// Empty for servers that need none, which is most of the ones running locally.
+    var apiKey = ""
+    var model = ""
+    /// Tokens the model takes at once. The API has no way to ask for it.
+    var contextSize = defaultContextSize
+
+    /// The base URL as requests use it: trimmed, without a trailing slash, and without the
+    /// endpoint path people tend to paste along with it. Nil unless it is an http(s) URL.
+    var endpoint: URL? {
+        var text = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasSuffix("/") { text.removeLast() }
+        for suffix in ["/chat/completions", "/models"] where text.lowercased().hasSuffix(suffix) {
+            text.removeLast(suffix.count)
+        }
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", url.host()?.isEmpty == false else { return nil }
+        return url
+    }
+
+    var trimmedModel: String { model.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var isComplete: Bool { endpoint != nil && !trimmedModel.isEmpty }
+}
+
+nonisolated struct IntelligenceConfiguration: Sendable, Equatable {
+    var provider = IntelligenceProvider.appleIntelligence
+    var custom = CustomModelConfiguration()
 }
 
 nonisolated struct MeetingSummary: Codable, Sendable, Hashable {
@@ -462,6 +518,9 @@ nonisolated protocol ChatSessioning: Sendable {
 }
 
 nonisolated protocol Intelligence: Sendable {
+    /// Tells the engine which model the user picked. Chat sessions made before the call keep
+    /// the model they were made with.
+    func configure(_ configuration: IntelligenceConfiguration)
     var availability: IntelligenceAvailability { get }
     func prewarm()
     func summarize(_ request: SummaryRequest) -> AsyncThrowingStream<SummaryProgress, Error>
@@ -473,6 +532,10 @@ nonisolated protocol Intelligence: Sendable {
     /// The id of the one candidate the meeting clearly belongs to, or nil when none does.
     /// Never returns an id that is not among `request.candidates`.
     func chooseProject(_ request: ProjectChoiceRequest) async throws -> UUID?
+}
+
+nonisolated extension Intelligence {
+    func configure(_ configuration: IntelligenceConfiguration) {}
 }
 
 // MARK: - Calendar and detection (main actor)

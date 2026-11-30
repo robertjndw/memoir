@@ -28,6 +28,10 @@ nonisolated enum IntelligenceError: LocalizedError, Equatable, Sendable {
             "Apple Intelligence is still getting ready. Try again in a few minutes."
         case .unavailable(.available):
             "Apple Intelligence is not available right now."
+        case .unavailable(.turnedOff):
+            "Summaries and chat are turned off. Choose a language model in Settings to use them."
+        case .unavailable(.notConfigured):
+            "The custom model is not set up yet. Add its server and model name in Settings."
         case .emptyTranscript:
             "There is nothing in the transcript to summarize yet."
         case .meetingNotFound:
@@ -56,7 +60,7 @@ nonisolated enum IntelligenceError: LocalizedError, Equatable, Sendable {
     /// Converts any error from the framework into an `IntelligenceError`. Cancellation passes
     /// through untouched so callers can tell a user stop apart from a failure.
     static func from(_ error: any Error) -> any Error {
-        if error is CancellationError || error is IntelligenceError { return error }
+        if error is CancellationError || error is IntelligenceError || error is RemoteModelError { return error }
         if let mapped = mapFramework(error) { return mapped }
         if let tool = error as? LanguageModelSession.ToolCallError {
             return from(tool.underlyingError)
@@ -65,14 +69,25 @@ nonisolated enum IntelligenceError: LocalizedError, Equatable, Sendable {
     }
 
     static func isContextOverflow(_ error: any Error) -> Bool {
-        (from(error) as? IntelligenceError) == .contextTooLarge
+        if let remote = error as? RemoteModelError { return remote == .contextTooLarge }
+        return (from(error) as? IntelligenceError) == .contextTooLarge
+    }
+
+    /// Not about the text at hand, so the same request with other text fails the same way.
+    static func affectsEveryPart(_ error: any Error) -> Bool {
+        if let remote = error as? RemoteModelError { return remote.affectsEveryRequest }
+        switch from(error) as? IntelligenceError {
+        case .unsupportedLanguage, .assetsUnavailable: return true
+        default: return false
+        }
     }
 
     /// Worth one automatic retry after a short pause.
     static func isTransient(_ error: any Error) -> Bool {
+        if let remote = error as? RemoteModelError { return remote.isTransient }
         switch from(error) as? IntelligenceError {
-        case .rateLimited, .busy, .timeout: true
-        default: false
+        case .rateLimited, .busy, .timeout: return true
+        default: return false
         }
     }
 

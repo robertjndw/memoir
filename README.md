@@ -6,7 +6,8 @@
 
 A macOS menu bar app that records your meetings, transcribes them and writes
 the notes for you. Recording, transcription, summaries and chat all run on your
-Mac with Apple's on-device speech and language models.
+Mac with Apple's on-device speech and language models. If you prefer another
+language model, you can bring your own.
 
 ![macOS 26](https://img.shields.io/badge/macOS-26-black?logo=apple)
 ![Swift](https://img.shields.io/badge/Swift-SwiftUI-F05138?logo=swift&logoColor=white)
@@ -67,8 +68,8 @@ the only time they use the network.
 - Every meeting has a Summary, Transcript and Chat tab.
 - The summary is written when the recording ends: a title, an overview, key
   points, decisions and action items with owners, which you can tick off.
-  Long meetings are condensed in parts first, since the on-device model only
-  takes so much text at once.
+  Long meetings are condensed in parts first, since the model only takes so
+  much text at once.
 - Click a line in the transcript to play the recording from there. You can skip
   15 seconds back or forward, play at up to 2x and search the transcript.
 - Browse meetings as a list or a calendar and search titles, summaries and
@@ -91,19 +92,42 @@ the only time they use the network.
 - For a meeting that isn't in a project, Memoir may suggest one: an "Add to"
   chip with a sparkle appears under the title, and in the menu bar window right
   after a recording. Click it to accept, or click the x and it won't come back.
-  It's based on recurring calendar events, attendees and topics, all worked out
-  on your Mac. Settings has a switch to turn it off.
+  It's based on recurring calendar events, attendees and topics, worked out on
+  your Mac unless you chose a custom language model, which is then asked when
+  a meeting could belong to more than one project. Settings has a switch to
+  turn it off.
 
 ### Ask Memoir
 
 ![Ask Memoir answering a question across all meetings, with timestamps pointing into the transcript](docs/images/ask-memoir.png)
 
 - Ask about one meeting in its Chat tab, or about all of them in Ask Memoir.
-  Apple Intelligence answers on your Mac.
+  Apple Intelligence answers on your Mac, or the model you chose in Settings.
 - Answers include timestamps. In a meeting's chat, click one to hear that part
   of the recording.
 - <kbd>⌘</kbd><kbd>K</kbd> in the menu bar window asks a question without
   opening the library.
+
+### Language model
+
+Settings > Intelligence has three choices for who writes summaries, answers
+questions and helps with project suggestions:
+
+- Apple Intelligence is the default. Everything stays on your Mac.
+- Custom uses a model you bring: any server that speaks the OpenAI chat
+  completions API, such as OpenAI, OpenRouter, Ollama or LM Studio. Enter the
+  server URL (for example `https://api.openai.com/v1` or
+  `http://localhost:11434/v1`), an API key if the server wants one, and the
+  model name. The key is kept in your keychain. Transcripts, meeting titles
+  and attendee names are sent to that server; recordings never are. Plain
+  `http://` only works for `localhost`, `.local` names and IP addresses.
+- Off turns summaries and chat off. Recording and transcription work as
+  before.
+
+The context window slider (8K to 256K tokens) tells Memoir how much text your
+model takes at once. Meetings longer than that are summarized in parts. If a
+local model gives odd summaries of long meetings, lower it to what the model
+is actually loaded with.
 
 ### AI assistants
 
@@ -138,7 +162,9 @@ the one part of Memoir where meeting content leaves your Mac.
 
 - macOS 26 or later.
 - Summaries and chat need a Mac that supports Apple Intelligence, with Apple
-  Intelligence turned on. Recording and transcription work without it.
+  Intelligence turned on, or a language model of your own (see
+  [Language model](#language-model)). Recording and transcription work without
+  either.
 - The speech model for your language. Memoir downloads it during setup, or
   later in Settings > General.
 
@@ -195,7 +221,8 @@ audio track is split by voice once the recording has ended, which is where
 track, the microphone track is split instead. Until then the live transcript
 shows everyone at the microphone as "You".
 
-Summaries and chat use the Foundation Models framework. For chat, Memoir looks
+Summaries and chat use the Foundation Models framework, or the chat
+completions API of your own server if you set one up. For chat, Memoir looks
 up the relevant transcript passages with keyword and semantic search, and the
 model can call tools to search and list meetings.
 
@@ -253,7 +280,8 @@ Debug builds understand two launch arguments:
 - `Memoir/Detection` - meeting detection: which apps hold the microphone,
   the camera, calendar events, meeting links and the floating suggestions.
 - `Memoir/Intelligence` - summaries, chat sessions and their tools, prompts and
-  the retrieval index used by chat and the MCP server.
+  the retrieval index used by chat and the MCP server. `Custom` holds the
+  client for OpenAI-compatible servers.
 - `Memoir/MCP` - the MCP server the app runs on a Unix socket, and its tools.
 - `Memoir/Store` - the SwiftData models and where recordings live on disk.
 - `Memoir/Intents` - the Start and Stop Recording App Intents.

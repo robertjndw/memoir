@@ -5,11 +5,35 @@ import FoundationModels
 /// long ones are condensed part by part into notes first (map), and the notes are summarized
 /// (reduce), repeating the condensing step while the notes still do not fit.
 nonisolated struct Summarizer: Sendable {
-    let model: SystemLanguageModel
+    let backend: any GenerationBackend
     let request: SummaryRequest
     let emit: @Sendable (SummaryProgress) -> Void
     /// Tests use this to force the map-reduce path regardless of the device's context size.
     var contextSizeOverride: Int?
+
+    init(
+        backend: any GenerationBackend,
+        request: SummaryRequest,
+        emit: @escaping @Sendable (SummaryProgress) -> Void,
+        contextSizeOverride: Int? = nil
+    ) {
+        self.backend = backend
+        self.request = request
+        self.emit = emit
+        self.contextSizeOverride = contextSizeOverride
+    }
+
+    init(
+        model: SystemLanguageModel,
+        request: SummaryRequest,
+        emit: @escaping @Sendable (SummaryProgress) -> Void,
+        contextSizeOverride: Int? = nil
+    ) {
+        self.init(
+            backend: AppleGenerationBackend(model: model), request: request, emit: emit,
+            contextSizeOverride: contextSizeOverride
+        )
+    }
 
     /// Each context overflow shrinks the budgets by this factor and tries again.
     private static let overflowShrink = 0.7
@@ -21,6 +45,26 @@ nonisolated struct Summarizer: Sendable {
     private static let maximumFailedShare = 1.0 / 3.0
     /// Pauses before each retry of a transient error, so a busy model has time to recover.
     static let retryDelays: [Duration] = [.seconds(2), .seconds(5), .seconds(10)]
+
+    /// The whole run as the stream `Intelligence.summarize` hands out.
+    static func stream(
+        backend: any GenerationBackend,
+        request: SummaryRequest
+    ) -> AsyncThrowingStream<SummaryProgress, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let summarizer = Summarizer(backend: backend, request: request) { continuation.yield($0) }
+                    let summary = try await summarizer.run()
+                    continuation.yield(.finished(summary))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: IntelligenceError.from(error))
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 
     func run() async throws -> MeetingSummary {
         let lines = request.lines.filter {
@@ -35,14 +79,10 @@ nonisolated struct Summarizer: Sendable {
 
         let othersName = Prompts.otherSpeakerName(attendees: request.attendees)
         let rendered = lines.map { TranscriptFormat.render($0, othersName: othersName) }
-        var budget = await ContextBudget.make(model: model, sample: String(rendered.prefix(150).joined(separator: "\n").prefix(6000)))
+        var budget = await backend.budget(sample: String(rendered.prefix(150).joined(separator: "\n").prefix(6000)))
         if let contextSizeOverride { budget.contextSize = contextSizeOverride }
-        let summaryOverhead = await budget.overhead(
-            model: model,
-            instructions: summaryInstructions + context,
-            schema: GeneratedSummary.generationSchema
-        )
-        let condenseOverhead = await budget.overhead(model: model, instructions: condenseInstructions, schema: nil)
+        let summaryOverhead = await backend.overhead(.summary, instructions: summaryInstructions + context, budget: budget)
+        let condenseOverhead = await backend.overhead(.condense, instructions: condenseInstructions, budget: budget)
         let estimator = budget.estimator
 
         var pieces = rendered
@@ -105,30 +145,12 @@ nonisolated struct Summarizer: Sendable {
         instructions: String,
         maximumTokens: Int
     ) async throws -> MeetingSummary {
-        try await Self.withTransientRetry {
-            let session = LanguageModelSession(model: model, instructions: instructions)
-            let prompt = Prompts.summaryPrompt(material: material, isNotes: isNotes, context: context)
-            let stream = session.streamResponse(
-                to: prompt,
-                generating: GeneratedSummary.self,
-                options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: maximumTokens)
-            )
-            var latest: MeetingSummary?
-            var lastRaw: GeneratedContent?
-            for try await snapshot in stream {
-                try Task.checkCancellation()
-                lastRaw = snapshot.rawContent
-                let partial = MeetingSummary(snapshot.content)
-                if partial != latest {
-                    latest = partial
-                    emit(.partial(partial))
-                }
+        let prompt = Prompts.summaryPrompt(material: material, isNotes: isNotes, context: context)
+        let emit = emit
+        return try await Self.withTransientRetry {
+            try await backend.summarize(instructions: instructions, prompt: prompt, maximumTokens: maximumTokens) {
+                emit(.partial($0))
             }
-            if let lastRaw, let complete = try? GeneratedSummary(lastRaw) {
-                return MeetingSummary(complete)
-            }
-            guard let latest else { throw IntelligenceError.failed("") }
-            return latest
         }
     }
 
@@ -144,14 +166,14 @@ nonisolated struct Summarizer: Sendable {
         estimator: TokenEstimator
     ) async throws -> [String] {
         do {
-            let response = try await Self.withTransientRetry {
-                let session = LanguageModelSession(model: model, instructions: instructions)
-                return try await session.respond(
-                    to: Prompts.condensePrompt(material: text, part: part, of: total, isNotes: isNotes),
-                    options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: maximumTokens)
+            let notes = try await Self.withTransientRetry {
+                try await backend.condense(
+                    instructions: instructions,
+                    prompt: Prompts.condensePrompt(material: text, part: part, of: total, isNotes: isNotes),
+                    maximumTokens: maximumTokens
                 )
             }
-            return response.content
+            return notes
                 .split(separator: "\n")
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
@@ -191,9 +213,7 @@ nonisolated struct Summarizer: Sendable {
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 let mapped = IntelligenceError.from(error)
                 // Not specific to this part, so the remaining parts would fail the same way.
-                if let mapped = mapped as? IntelligenceError, mapped == .unsupportedLanguage || mapped == .assetsUnavailable {
-                    throw mapped
-                }
+                if IntelligenceError.affectsEveryPart(mapped) { throw mapped }
                 failed += 1
                 if Double(failed) > Double(groups.count) * maximumFailedShare { throw mapped }
             }

@@ -6,8 +6,17 @@ import FoundationModels
 /// back to a project here: a project name the model writes is never trusted, so it cannot
 /// invent a project or be talked into one by a meeting title.
 nonisolated struct ProjectChooser: Sendable {
-    let model: SystemLanguageModel
+    let backend: any GenerationBackend
     let request: ProjectChoiceRequest
+
+    init(backend: any GenerationBackend, request: ProjectChoiceRequest) {
+        self.backend = backend
+        self.request = request
+    }
+
+    init(model: SystemLanguageModel, request: ProjectChoiceRequest) {
+        self.init(backend: AppleGenerationBackend(model: model), request: request)
+    }
 
     static let noneLabel = "none"
     static let choiceProperty = "choice"
@@ -27,10 +36,14 @@ nonisolated struct ProjectChooser: Sendable {
     }
 
     static func schema(candidateCount: Int) throws -> GenerationSchema {
+        try schema(labels: labels(count: candidateCount))
+    }
+
+    static func schema(labels: [String]) throws -> GenerationSchema {
         let choice = DynamicGenerationSchema(
             name: "ProjectNumber",
             description: "The number of the project the new meeting belongs to, or none",
-            anyOf: labels(count: candidateCount)
+            anyOf: labels
         )
         let root = DynamicGenerationSchema(
             name: "ProjectChoice",
@@ -51,27 +64,27 @@ nonisolated struct ProjectChooser: Sendable {
         request.candidates = Array(request.candidates.prefix(ProjectScoring.shortlistSize))
         guard !request.candidates.isEmpty else { return nil }
 
-        let schema = try Self.schema(candidateCount: request.candidates.count)
+        let labels = Self.labels(count: request.candidates.count)
         let instructions = Prompts.projectChoiceInstructions
         let sample = Prompts.projectChoicePrompt(
             request, examplesPerProject: Self.fullLayout.examplesPerProject,
             summaryTokens: Self.fullLayout.summaryTokens, exampleTokens: Self.fullLayout.exampleTokens,
             estimator: TokenEstimator()
         )
-        let budget = await ContextBudget.make(model: model, sample: sample)
-        let overhead = await budget.overhead(model: model, instructions: instructions, schema: schema)
+        let budget = await backend.budget(sample: sample)
+        let overhead = await backend.overhead(.projectChoice(labels: labels), instructions: instructions, budget: budget)
 
         do {
-            return try await choose(request, compact: false, schema: schema, budget: budget, overhead: overhead)
+            return try await choose(request, compact: false, labels: labels, budget: budget, overhead: overhead)
         } catch where IntelligenceError.isContextOverflow(error) {
-            return try await choose(request, compact: true, schema: schema, budget: budget, overhead: overhead)
+            return try await choose(request, compact: true, labels: labels, budget: budget, overhead: overhead)
         }
     }
 
     private func choose(
         _ request: ProjectChoiceRequest,
         compact: Bool,
-        schema: GenerationSchema,
+        labels: [String],
         budget: ContextBudget,
         overhead: Int
     ) async throws -> UUID? {
@@ -83,15 +96,14 @@ nonisolated struct ProjectChooser: Sendable {
         )
         // One retry: a suggestion that arrives late is worth less than none, and the next
         // summary gives the meeting another chance anyway.
-        let response = try await Summarizer.withTransientRetry(delays: [.seconds(2)]) {
-            let session = LanguageModelSession(model: model, instructions: Prompts.projectChoiceInstructions)
-            return try await session.respond(
-                to: prompt,
-                schema: schema,
-                options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: budget.projectChoiceOutput)
+        let label = try await Summarizer.withTransientRetry(delays: [.seconds(2)]) {
+            try await backend.choose(
+                instructions: Prompts.projectChoiceInstructions,
+                prompt: prompt,
+                labels: labels,
+                maximumTokens: budget.projectChoiceOutput
             )
         }
-        let label = try response.content.value(String.self, forProperty: Self.choiceProperty)
         return Self.projectID(for: label, in: request.candidates)
     }
 
