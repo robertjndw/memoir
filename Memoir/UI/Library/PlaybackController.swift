@@ -154,6 +154,10 @@ final class PlaybackController {
         if isPlaying { clip = range }
     }
 
+    func isPlaying(_ range: ClosedRange<TimeInterval>) -> Bool {
+        isPlaying && clip == range
+    }
+
     /// Pauses only if an excerpt is what is playing, so closing the speaker card never stops
     /// a recording the user was listening to.
     func stopClip() {

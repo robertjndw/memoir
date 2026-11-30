@@ -137,6 +137,35 @@ struct SpeakerUITests {
         #expect(profiles[0].label == "Speaker 2")
     }
 
+    @Test func theUsersMicrophoneInACallHasAShareThatCompletesTheStrip() throws {
+        let lines = [
+            said(nil, 0, 3, "Hello there", speaker: .me),
+            said(1, 3, 6, "From one", speaker: .others),
+            said(nil, 6, 7, "Right", speaker: .me),
+            said(2, 7, 10, "From two", speaker: .others),
+        ]
+        let user = try #require(SpeakerRoster.userShare(from: lines))
+        #expect(user.talkTime == 4)
+        #expect(user.firstStart == 0)
+        let shares = SpeakerRoster.profiles(from: lines).map(\.share) + [user.share]
+        #expect(abs(shares.reduce(0, +) - 1) < 1e-9)
+        // The card steps through numbered voices only, so the user never appears there.
+        #expect(SpeakerRoster.profiles(from: lines).map(\.voice) == [1, 2])
+    }
+
+    @Test func noUserShareWithoutUnnumberedMicrophoneLines() {
+        // In person, the user is a numbered voice and already has a profile.
+        let inPerson = [said(1, 0, 2, "Mine", speaker: .me), said(2, 2, 4, "Theirs")]
+        #expect(SpeakerRoster.userShare(from: inPerson) == nil)
+        #expect(SpeakerRoster.userShare(from: []) == nil)
+        // Others without a voice number are not the user.
+        #expect(SpeakerRoster.userShare(from: [said(nil, 0, 2, "Them", speaker: .others)]) == nil)
+    }
+
+    @Test func userShareOfSilentTranscriptIsZero() {
+        #expect(SpeakerRoster.userShare(from: [said(nil, 5, 5, "Hm", speaker: .me)])?.share == 0)
+    }
+
     @Test func theUsersOwnVoiceCountsAsNamed() {
         let profiles = SpeakerRoster.profiles(from: [said(3, 0, 4, "Mine", speaker: .me)])
         #expect(profiles.first?.isNamed == true)

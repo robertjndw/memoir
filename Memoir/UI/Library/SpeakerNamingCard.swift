@@ -6,13 +6,17 @@ import SwiftUI
 /// the transcript itself points to.
 ///
 /// Return keeps the name and moves on to the next unnamed speaker, so a whole room is named by
-/// typing and pressing Return. Escape or clicking elsewhere leaves the current name as it was,
-/// like renaming in Finder.
+/// typing and pressing Return. When the transcript points to a name, the field opens with it,
+/// so a room that introduced itself is named with Return alone. Escape or clicking elsewhere
+/// leaves the current name as it was, like renaming in Finder.
 struct SpeakerNamingCard: View {
     let meeting: Meeting
     @Binding var voice: Int
     /// Nil when there is no audio to play excerpts from.
     var playback: PlaybackController?
+    /// False when the card hangs off the speaker strip, whose chips already show who is who
+    /// and which speaker the card is on.
+    var showsRoster = true
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -106,10 +110,12 @@ struct SpeakerNamingCard: View {
             .help("Previous Speaker (Command-[)")
             .accessibilityLabel("Previous speaker")
 
-            HStack(spacing: 6) {
-                ForEach(profiles) { profile in
-                    SpeakerDot(profile: profile, isCurrent: profile.voice == voice) {
-                        go(to: profile.voice, forward: profile.voice > voice)
+            if showsRoster {
+                HStack(spacing: 6) {
+                    ForEach(profiles) { profile in
+                        SpeakerDot(profile: profile, isCurrent: profile.voice == voice) {
+                            go(to: profile.voice, forward: profile.voice > voice)
+                        }
                     }
                 }
             }
@@ -204,8 +210,13 @@ private struct SpeakerNamingPage: View {
     @Environment(AppModel.self) private var model
     @State private var draft: String
     @State private var selection: TextSelection?
+    /// What the field opened with: the speaker's name, or the transcript's guess. Only text
+    /// that differs from it counts as typing, so a guess never narrows the suggestions.
+    @State private var opening: String
+    /// The transcript's guess when the field opened with it.
+    @State private var guess: String?
+    @State private var highlight = SpeakerNameChoice.Highlight()
     @FocusState private var isFieldFocused: Bool
-    private let original: String
 
     init(
         meeting: Meeting,
@@ -231,16 +242,24 @@ private struct SpeakerNamingPage: View {
         self.setUser = setUser
         self.play = play
         self.cancel = cancel
-        let name = profile.name ?? ""
-        original = name
+        let guess = SpeakerNameChoice.guess(name: profile.name, clue: clue, speakerNames: meeting.speakerNames)
+        let name = guess ?? profile.name ?? ""
+        _guess = State(initialValue: guess)
+        _opening = State(initialValue: name)
         _draft = State(initialValue: name)
-        // Selected so typing replaces the old name right away.
+        // Selected so typing replaces the old name, or the guess, right away.
         _selection = State(initialValue: TextSelection(range: name.startIndex..<name.endIndex))
     }
 
     private var isPlaying: Bool {
         guard let playback, let clip = profile.clip else { return false }
-        return playback.isPlaying && playback.clip == clip
+        return playback.isPlaying(clip)
+    }
+
+    /// Their main clip or one of their lines, so the avatar shows who is talking either way.
+    private var isSpeaking: Bool {
+        guard let playback, playback.isPlaying, let clip = playback.clip else { return false }
+        return clip == profile.clip || profile.samples.contains { SampleQuote.clip(for: $0) == clip }
     }
 
     var body: some View {
@@ -261,6 +280,19 @@ private struct SpeakerNamingPage: View {
         }
         .padding(14)
         .onAppear { isFieldFocused = true }
+        // Regulars and past names load after the card opens and can bring the clue with them.
+        .onChange(of: clue) { retakeGuess() }
+    }
+
+    private func retakeGuess() {
+        guard draft == opening else { return }
+        let guess = SpeakerNameChoice.guess(name: profile.name, clue: clue, speakerNames: meeting.speakerNames)
+        guard guess != self.guess else { return }
+        let name = guess ?? profile.name ?? ""
+        self.guess = guess
+        opening = name
+        draft = name
+        selection = TextSelection(range: name.startIndex..<name.endIndex)
     }
 
     // MARK: - Header
@@ -268,7 +300,7 @@ private struct SpeakerNamingPage: View {
     private var header: some View {
         HStack(spacing: 10) {
             SpeakerAvatar(speaker: profile.speakerID, name: profile.name, size: 40)
-                .background { if isPlaying { SpeakingRing(color: ringColor) } }
+                .background { if isSpeaking { SpeakingRing(color: ringColor) } }
             VStack(alignment: .leading, spacing: 2) {
                 Text(profile.label)
                     .font(.headline)
@@ -285,7 +317,8 @@ private struct SpeakerNamingPage: View {
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 16, height: 16)
                 }
-                .buttonStyle(.glass)
+                // The popover is already glass, and glass on glass muddies both.
+                .buttonStyle(.bordered)
                 .buttonBorderShape(.circle)
                 .controlSize(.large)
                 .help(isPlaying ? "Stop" : "Hear \(profile.label)")
@@ -301,7 +334,7 @@ private struct SpeakerNamingPage: View {
 
     private var stats: String {
         let share = profile.share.formatted(.percent.precision(.fractionLength(0)))
-        return String(localized: "\(LibraryFormat.length(profile.talkTime)) · \(share) of the talking")
+        return String(localized: "\(LibraryFormat.length(profile.talkTime)) · \(share) of speaking time")
     }
 
     // MARK: - Samples
@@ -318,7 +351,7 @@ private struct SpeakerNamingPage: View {
 
     @ViewBuilder
     private var naming: some View {
-        let isTyping = draft != original
+        let isTyping = draft != opening
         let query = isTyping ? draft : ""
         let clue = clue.flatMap { clue in
             let available = SpeakerNameSuggestions.suggestions(
@@ -348,18 +381,51 @@ private struct SpeakerNamingPage: View {
             query: query
         )
 
-        TextField("Name", text: $draft, selection: $selection, prompt: Text("Speaker \(profile.voice)"))
+        let usualShown = isTyping ? usual : Array(usual.prefix(5))
+        // Past names are a long tail, so only a few unless the user is looking for one.
+        let recentShown = isTyping ? recent : Array(recent.prefix(4))
+        let names = clueName + attendees + usualShown + recentShown
+        let typed = isTyping ? SpeakerNameChoice.typedName(draft, among: names) : nil
+        // Only where the recording could not tell who the user is. Gone while typing, when
+        // the lists narrow to matching names.
+        let offersMe = profile.speaker == .unknown && !isTyping && model.canPickUser(in: meeting)
+        let rows = (typed.map { [SpeakerNameRow.typed($0)] } ?? [])
+            + names.map(SpeakerNameRow.name)
+            + (offersMe ? [.me] : [])
+        let fallback = SpeakerNameChoice.defaultRow(in: rows, typed: isTyping ? draft : nil, guess: guess)
+        let highlighted = highlight.row(in: rows, default: fallback)
+
+        TextField("Name", text: typing, selection: $selection, prompt: Text("Name"))
             .textFieldStyle(.roundedBorder)
             .labelsHidden()
             .focused($isFieldFocused)
-            .onSubmit { commit(draft) }
+            .onSubmit { choose(highlighted) }
+            .onKeyPress(.downArrow) { move(by: 1, in: rows, default: fallback) }
+            .onKeyPress(.upArrow) { move(by: -1, in: rows, default: fallback) }
             .onExitCommand(perform: cancel)
             .accessibilityLabel("Name for Speaker \(profile.voice)")
-            .accessibilityHint("Press Return to save and go to the next speaker")
+            .accessibilityHint("Press Return to use the highlighted name and go to the next speaker. Up and Down Arrow choose another suggestion.")
 
         VStack(alignment: .leading, spacing: 8) {
+            if let typed {
+                SuggestionButton(
+                    title: typed,
+                    detail: String(localized: "New name"),
+                    hint: "Uses the name exactly as typed",
+                    isHighlighted: highlighted == .typed(typed)
+                ) {
+                    commit(typed)
+                } icon: {
+                    PersonAvatar(name: typed, size: 18)
+                }
+            }
             if let clue {
-                SuggestionButton(title: clue.name, detail: clue.reason.explanation, hint: "Uses this name for the speaker") {
+                SuggestionButton(
+                    title: clue.name,
+                    detail: clue.reason.explanation,
+                    hint: "Uses this name for the speaker",
+                    isHighlighted: highlighted == .name(clue.name)
+                ) {
                     commit(clue.name)
                 } icon: {
                     PersonAvatar(name: clue.name, size: 18)
@@ -369,19 +435,10 @@ private struct SpeakerNamingPage: View {
                         .symbolRenderingMode(.hierarchical)
                 }
             }
-            // Only where the recording could not tell who the user is. Gone while typing, when
-            // the lists below narrow to matching names.
-            if profile.speaker == .unknown, !isTyping, model.canPickUser(in: meeting) {
-                SuggestionButton(title: "This Is Me", hint: "Shows this speaker as You") {
-                    setUser(true)
-                } icon: {
-                    SpeakerAvatar(speaker: .me, size: 18)
-                }
-            }
-            section(names: attendees) { Text("Attendees") }
+            section(names: attendees, highlighted: highlighted) { Text("Attendees") }
             if let project = regulars?.project {
                 // Same symbol and colour as the project chip in the header.
-                section(names: isTyping ? usual : Array(usual.prefix(5)), help: { help(for: $0, in: project) }) {
+                section(names: usualShown, highlighted: highlighted, help: { help(for: $0, in: project) }) {
                     Label {
                         Text("Usually in \(project.name)")
                     } icon: {
@@ -392,8 +449,61 @@ private struct SpeakerNamingPage: View {
                     .labelStyle(.titleAndIcon)
                 }
             }
-            // Past names are a long tail, so only a few unless the user is looking for one.
-            section(names: isTyping ? recent : Array(recent.prefix(4))) { Text("Named Before") }
+            section(names: recentShown, highlighted: highlighted) { Text("Named Before") }
+            // Set apart from the names and worded as an action, so it never reads as a person
+            // called "This Is Me".
+            if offersMe {
+                Divider()
+                    .padding(.horizontal, 6)
+                SuggestionButton(
+                    title: "This Is Me",
+                    hint: "Shows this speaker as You",
+                    isHighlighted: highlighted == .me,
+                    isAction: true
+                ) {
+                    setUser(true)
+                } icon: {
+                    Image(systemName: "person.crop.circle.badge.checkmark")
+                        .foregroundStyle(.tint)
+                }
+            }
+        }
+    }
+
+    /// Updates the text and starts the highlight over from the best match, in the same change
+    /// so the list never draws a frame with the old highlight against the new text.
+    private var typing: Binding<String> {
+        Binding {
+            draft
+        } set: { text in
+            guard text != draft else { return }
+            draft = text
+            highlight.reset()
+        }
+    }
+
+    private func choose(_ row: SpeakerNameRow?) {
+        switch row {
+        case .name(let name), .typed(let name): commit(name)
+        case .me: setUser(true)
+        case nil: commit(draft)
+        }
+    }
+
+    private func move(by offset: Int, in rows: [SpeakerNameRow], default fallback: SpeakerNameRow?) -> KeyPress.Result {
+        guard !rows.isEmpty else { return .ignored }
+        highlight.move(by: offset, in: rows, default: fallback)
+        // Focus stays in the field, so VoiceOver would otherwise not say where the highlight went.
+        let row = highlight.row(in: rows, default: fallback)
+        AccessibilityNotification.Announcement(row.map(spokenTitle) ?? draft).post()
+        return .handled
+    }
+
+    private func spokenTitle(_ row: SpeakerNameRow) -> String {
+        switch row {
+        case .name(let name): name
+        case .typed(let name): String(localized: "\(name), new name")
+        case .me: String(localized: "This Is Me")
         }
     }
 
@@ -407,6 +517,7 @@ private struct SpeakerNamingPage: View {
     @ViewBuilder
     private func section(
         names: [String],
+        highlighted: SpeakerNameRow?,
         help: @escaping (String) -> String? = { _ in nil },
         @ViewBuilder title: () -> some View
     ) -> some View {
@@ -419,7 +530,11 @@ private struct SpeakerNamingPage: View {
                     .padding(.horizontal, 6)
                     .accessibilityAddTraits(.isHeader)
                 ForEach(names, id: \.self) { name in
-                    SuggestionButton(title: name, hint: "Uses this name for the speaker") {
+                    SuggestionButton(
+                        title: name,
+                        hint: "Uses this name for the speaker",
+                        isHighlighted: highlighted == .name(name)
+                    ) {
                         commit(name)
                     } icon: {
                         PersonAvatar(name: name, size: 18)
@@ -440,26 +555,42 @@ extension SpeakerNameClue.Reason {
     }
 }
 
-/// Something the speaker said, set off with their colour like a quote. Clicking plays it in
-/// context, and the transcript follows to where it was said.
+/// Something the speaker said, set off with their colour like a quote. Clicking plays just
+/// that line, like the play button plays their clip: it stops by itself, and the transcript
+/// behind the card stays where it is.
 private struct SampleQuote: View {
     let line: TranscriptLine
     let color: Color
     let playback: PlaybackController?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
+
+    /// Played as a clip rather than from here on, so it ends with the line and the card's
+    /// clip handling (stopping on another speaker or on close) covers it too.
+    static func clip(for line: TranscriptLine) -> ClosedRange<TimeInterval> {
+        line.start...max(line.start, line.end)
+    }
+
+    private var isPlaying: Bool {
+        playback?.isPlaying(Self.clip(for: line)) ?? false
+    }
 
     var body: some View {
         if let playback {
             Button {
-                playback.seek(to: line.start, play: true)
+                if isPlaying {
+                    playback.stopClip()
+                } else {
+                    playback.playClip(Self.clip(for: line))
+                }
             } label: {
                 quote
             }
             .buttonStyle(.plain)
             .onHover { isHovered = $0 }
-            .help("Play from \(LibraryFormat.timecode(line.start))")
-            .accessibilityHint("Plays the recording from here")
+            .help(isPlaying ? "Stop" : "Play This Line")
+            .accessibilityHint(isPlaying ? "Stops playing this line" : "Plays this line")
         } else {
             quote
         }
@@ -471,10 +602,19 @@ private struct SampleQuote: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(LibraryFormat.timecode(line.start))
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.tertiary)
+            Group {
+                if isPlaying {
+                    Image(systemName: "speaker.wave.2.fill")
+                        .foregroundStyle(color)
+                        .symbolEffect(.variableColor.iterative, isActive: !reduceMotion)
+                        .accessibilityHidden(true)
+                } else {
+                    Text(LibraryFormat.timecode(line.start))
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .font(.caption)
         }
         .font(.callout)
         .padding(.leading, 10)
@@ -551,11 +691,15 @@ private struct SpeakerDot: View {
 }
 
 /// A choice to pick with one click. Highlights on hover like a menu item, since that is
-/// what the list behaves like.
+/// what the list behaves like. The row Return would pick is highlighted more strongly, in the
+/// accent colour like a selected menu item, so hovering another row never makes it unclear.
 private struct SuggestionButton<Icon: View, Accessory: View>: View {
     let title: String
     var detail: String?
     let hint: String
+    var isHighlighted = false
+    /// Does something other than name the speaker, so it reads as an action, not a person.
+    var isAction = false
     let action: () -> Void
     @ViewBuilder let icon: Icon
     @ViewBuilder let accessory: Accessory
@@ -568,6 +712,7 @@ private struct SuggestionButton<Icon: View, Accessory: View>: View {
                 Label {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(title)
+                            .foregroundStyle(isAction ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                             .lineLimit(1)
                         if let detail {
                             Text(detail)
@@ -581,23 +726,46 @@ private struct SuggestionButton<Icon: View, Accessory: View>: View {
                 }
                 Spacer(minLength: 0)
                 accessory
+                if isHighlighted {
+                    Image(systemName: "return")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isHovered ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 6))
+            .background(background, in: .rect(cornerRadius: 6))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .accessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
         .accessibilityHint(hint)
+        .accessibilityAddTraits(isHighlighted ? .isSelected : [])
+    }
+
+    private var background: AnyShapeStyle {
+        if isHighlighted { return AnyShapeStyle(.tint.opacity(0.2)) }
+        return isHovered ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear)
     }
 }
 
 extension SuggestionButton where Accessory == EmptyView {
-    init(title: String, detail: String? = nil, hint: String, action: @escaping () -> Void, @ViewBuilder icon: () -> Icon) {
-        self.init(title: title, detail: detail, hint: hint, action: action, icon: icon, accessory: { EmptyView() })
+    init(
+        title: String,
+        detail: String? = nil,
+        hint: String,
+        isHighlighted: Bool = false,
+        isAction: Bool = false,
+        action: @escaping () -> Void,
+        @ViewBuilder icon: () -> Icon
+    ) {
+        self.init(
+            title: title, detail: detail, hint: hint, isHighlighted: isHighlighted, isAction: isAction,
+            action: action, icon: icon, accessory: { EmptyView() }
+        )
     }
 }
 
@@ -605,27 +773,38 @@ extension SuggestionButton where Accessory == EmptyView {
 private struct CardPreview: View {
     let title: String
     @State var voice: Int
+    var showsRoster = true
     @Environment(AppModel.self) private var model
 
     var body: some View {
         SpeakerNamingCard(
             meeting: model.previewMeeting(title),
             voice: $voice,
-            playback: .preview(at: 0, of: 60)
+            playback: .preview(at: 0, of: 60),
+            showsRoster: showsRoster
         )
     }
 }
 
-#Preview("Name speakers") {
+// The transcript points to Priya, so the field opens with her name ready for Return.
+#Preview("Best guess") {
     @Previewable @State var model = AppModel.preview(samples: true)
     CardPreview(title: "Planning Sync", voice: 3)
         .environment(model)
         .modelContainer(model.container)
 }
 
+#Preview("Name speakers") {
+    @Previewable @State var model = AppModel.preview(samples: true)
+    CardPreview(title: "Planning Sync", voice: 2)
+        .environment(model)
+        .modelContainer(model.container)
+}
+
+// As it opens from the speaker strip, whose chips stand in for the dots.
 #Preview("In person") {
     @Previewable @State var model = AppModel.preview(samples: true)
-    CardPreview(title: "Roadmap Workshop", voice: 1)
+    CardPreview(title: "Roadmap Workshop", voice: 1, showsRoster: false)
         .environment(model)
         .modelContainer(model.container)
 }

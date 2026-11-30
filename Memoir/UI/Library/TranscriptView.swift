@@ -110,6 +110,7 @@ struct TranscriptView: View {
             SpeakerStrip(
                 meeting: meeting,
                 profiles: profiles,
+                user: SpeakerRoster.userShare(from: lines),
                 playback: playback.isLoaded ? playback : nil,
                 namingRequested: $namingRequested
             )

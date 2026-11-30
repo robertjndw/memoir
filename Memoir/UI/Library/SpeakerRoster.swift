@@ -29,6 +29,15 @@ nonisolated struct SpeakerProfile: Identifiable, Equatable {
     }
 }
 
+/// The user's microphone in a call meeting, where it is one source rather than a numbered
+/// voice. Only there does the strip need a separate chip to make the shares add up.
+nonisolated struct SpeakerUserShare: Equatable {
+    let talkTime: TimeInterval
+    /// Of all the speech in the meeting, 0...1.
+    let share: Double
+    let firstStart: TimeInterval
+}
+
 nonisolated enum SpeakerRoster {
     static let sampleCount = 3
     /// Long enough to recognize a voice, short enough to step through a room of people quickly.
@@ -60,6 +69,20 @@ nonisolated enum SpeakerRoster {
             )
         }
         .sorted { ($0.firstStart, $0.voice) < ($1.firstStart, $1.voice) }
+    }
+
+    /// How much the user spoke, when their lines carry no voice number. Nil in an in-person
+    /// meeting, where the user is a numbered voice and `profiles(from:)` already has them.
+    static func userShare(from lines: [TranscriptLine]) -> SpeakerUserShare? {
+        var total: TimeInterval = 0
+        var mine: [TranscriptLine] = []
+        for line in lines {
+            total += max(0, line.end - line.start)
+            if line.speaker == .me, line.voice == nil { mine.append(line) }
+        }
+        guard let first = mine.map(\.start).min() else { return nil }
+        let talkTime = mine.reduce(0) { $0 + max(0, $1.end - $1.start) }
+        return SpeakerUserShare(talkTime: talkTime, share: total > 0 ? talkTime / total : 0, firstStart: first)
     }
 
     /// The lines with the most words say the most about who is talking. Kept in spoken order

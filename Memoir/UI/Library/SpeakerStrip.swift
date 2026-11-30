@@ -6,6 +6,8 @@ import SwiftUI
 struct SpeakerStrip: View {
     let meeting: Meeting
     let profiles: [SpeakerProfile]
+    /// The user's share in a call meeting, shown as a chip that cannot be named.
+    var user: SpeakerUserShare?
     /// Nil when there is no audio to play.
     var playback: PlaybackController?
     /// Set by the Name Speakers command. Cleared here once the card is open.
@@ -21,13 +23,40 @@ struct SpeakerStrip: View {
 
     private static let space = "speaker-strip"
 
+    private enum Entry: Identifiable {
+        case voice(SpeakerProfile)
+        case user(SpeakerUserShare)
+
+        var id: Int {
+            switch self {
+            case .voice(let profile): profile.voice
+            // Voices are numbered from 1, so 0 never collides.
+            case .user: 0
+            }
+        }
+    }
+
+    /// In the order people first speak, like the transcript. The user is kept out of `profiles`
+    /// because the naming card steps through those.
+    private var entries: [Entry] {
+        var entries = profiles.map(Entry.voice)
+        if let user {
+            let index = profiles.firstIndex { $0.firstStart > user.firstStart } ?? profiles.endIndex
+            entries.insert(.user(user), at: index)
+        }
+        return entries
+    }
+
     var body: some View {
         let unnamed = profiles.filter { !$0.isNamed }
         HStack(spacing: 8) {
             ScrollView(.horizontal) {
                 HStack(spacing: 2) {
-                    ForEach(profiles) { profile in
-                        chip(profile)
+                    ForEach(entries) { entry in
+                        switch entry {
+                        case .voice(let profile): chip(profile)
+                        case .user(let user): userChip(user)
+                        }
                     }
                 }
                 .padding(.horizontal, 10)
@@ -39,10 +68,12 @@ struct SpeakerStrip: View {
                 Button {
                     open(at: first.voice)
                 } label: {
-                    Label(unnamed.count == 1 ? "Name Speaker" : "Name \(unnamed.count) Speakers", systemImage: "person.crop.circle.badge.questionmark")
+                    Text(unnamed.count == 1 ? "Name Speaker" : "Name \(unnamed.count) Speakers")
+                        .font(.callout)
                         .contentTransition(.numericText())
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
                 .help("Name the speakers one after another")
                 .padding(.trailing, 14)
                 .transition(.blurReplace)
@@ -55,7 +86,7 @@ struct SpeakerStrip: View {
             attachmentAnchor: .rect(.rect(chipFrames[voice] ?? .zero)),
             arrowEdge: .bottom
         ) {
-            SpeakerNamingCard(meeting: meeting, voice: $voice, playback: playback)
+            SpeakerNamingCard(meeting: meeting, voice: $voice, playback: playback, showsRoster: false)
         }
         .onChange(of: namingRequested, initial: true) { _, requested in
             guard requested else { return }
@@ -77,7 +108,7 @@ struct SpeakerStrip: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(profile.label)
                         .font(.callout.weight(.semibold))
-                        .foregroundStyle(profile.isNamed ? TranscriptLineRow.tint(for: profile.speakerID) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(TranscriptLineRow.tint(for: profile.speakerID))
                         .lineLimit(1)
                     Text(profile.share, format: .percent.precision(.fractionLength(0)))
                         .font(.caption2)
@@ -105,6 +136,29 @@ struct SpeakerStrip: View {
         .accessibilityValue(profile.isNamed ? "" : String(localized: "Not named"))
         .accessibilityHint("Shows what this speaker said and lets you name them")
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: isSelected)
+    }
+
+    /// Not a button: the user never needs naming, and there is nothing to step through.
+    private func userChip(_ user: SpeakerUserShare) -> some View {
+        HStack(spacing: 7) {
+            SpeakerAvatar(speaker: .me, size: 24)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(Speaker.me.label)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(TranscriptLineRow.tint(for: .me))
+                    .lineLimit(1)
+                Text(user.share, format: .percent.precision(.fractionLength(0)))
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.leading, 4)
+        .padding(.trailing, 10)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Speaker.me.label)
+        .accessibilityValue(Text(user.share, format: .percent.precision(.fractionLength(0))))
     }
 
     private func isPlaying(_ profile: SpeakerProfile) -> Bool {
@@ -143,6 +197,7 @@ private struct HoverCapsule: ViewModifier {
     SpeakerStrip(
         meeting: meeting,
         profiles: SpeakerRoster.profiles(from: meeting.sortedLines),
+        user: SpeakerRoster.userShare(from: meeting.sortedLines),
         playback: .preview(at: 0, of: 60),
         namingRequested: $requested
     )
