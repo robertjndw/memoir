@@ -3,8 +3,12 @@ import SwiftUI
 
 struct MeetingRow: View {
     let meeting: Meeting
+    /// Whether the list shows this row highlighted. `backgroundProminence` stays standard in
+    /// these inset lists (only sidebar-style lists set it), so the list says so.
+    var isSelected = false
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.showsMeetingProject) private var showsProject
 
     private var isRecording: Bool { model.recordingMeetingID == meeting.id }
 
@@ -33,9 +37,19 @@ struct MeetingRow: View {
 
     private var text: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(meeting.title)
-                .font(.headline)
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                Text(meeting.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                if showsProject, let project = meeting.project {
+                    Spacer(minLength: 0)
+                    Image(systemName: project.symbol)
+                        .font(.caption)
+                        .foregroundStyle(isSelected ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(ProjectGlyphStyle(color: project.color)))
+                        .help(project.name)
+                        .accessibilityLabel("In \(project.name)")
+                }
+            }
             Text(details)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -71,10 +85,13 @@ private struct MeetingActionsModifier: ViewModifier {
     func body(content: Content) -> some View {
         let canDelete = model.activeMeetingID != meeting.id
         content
+            // Onto a project in the sidebar. A custom type, so only those drop targets react.
+            .draggable(MeetingDragItem(meetingID: meeting.id))
             .contextMenu {
                 Button("Rename…") { commands.rename(meeting) }
                 Button("Reveal in Finder") { commands.reveal(meeting) }
                 Button("Export…") { commands.export(meeting) }
+                MoveToProjectMenu(meeting: meeting, commands: commands, suggestion: model.suggestedProject(for: meeting).map(ProjectMenuItem.init))
                 Divider()
                 Button("Delete…", role: .destructive) { commands.delete(meeting) }
                     .disabled(!canDelete)
@@ -88,6 +105,12 @@ private struct MeetingActionsModifier: ViewModifier {
                     .tint(.accentColor)
             }
     }
+}
+
+extension EnvironmentValues {
+    /// Under All Meetings each row shows its project's symbol. Inside a project that would
+    /// only repeat the sidebar selection.
+    @Entry var showsMeetingProject = false
 }
 
 extension View {
@@ -112,6 +135,7 @@ extension View {
         }
         .padding()
     }
+    .environment(\.showsMeetingProject, true)
     .environment(model)
     .modelContainer(model.container)
     .frame(width: 340, alignment: .leading)

@@ -29,6 +29,18 @@ nonisolated struct ContextBudget: Sendable, Equatable {
         return max(256, Int(Double(min(available, 1500)) * scale))
     }
 
+    // MARK: Project choice
+
+    /// The answer is one label ("none", "1" ... "4") inside a tiny JSON object.
+    var projectChoiceOutput: Int { 24 }
+
+    /// Far below what the context holds: the choice runs after every summary, and latency
+    /// grows with the prompt while a few overviews per project already show what it is about.
+    func projectChoiceInput(overhead: Int, compact: Bool) -> Int {
+        let available = contextSize - projectChoiceOutput - overhead
+        return max(256, min(available, compact ? 700 : 1400))
+    }
+
     // MARK: Chat
 
     var chatAnswer: Int { min(800, contextSize / 5) }

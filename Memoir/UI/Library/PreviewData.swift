@@ -54,6 +54,16 @@ struct QueriedMeetings<Content: View>: View {
     }
 }
 
+/// The same for projects, by name.
+struct QueriedProjects<Content: View>: View {
+    @Query(sort: \Project.name) private var projects: [Project]
+    @ViewBuilder var content: ([Project]) -> Content
+
+    var body: some View {
+        content(projects)
+    }
+}
+
 extension Services {
     /// `inert`, but with Apple Intelligence available and canned answers, so summary and chat
     /// previews don't all show "unavailable".
@@ -194,12 +204,19 @@ private nonisolated struct PreviewIntelligence: Intelligence {
     {
         Session()
     }
+
+    /// Always the best scoring candidate, after a pause like the real model's.
+    func chooseProject(_ request: ProjectChoiceRequest) async throws -> UUID? {
+        try await Task.sleep(for: .milliseconds(600))
+        return request.candidates.first?.project.id
+    }
 }
 
 extension Meeting {
     /// Sample meetings for previews: one finished with summary and transcript, one without a
     /// summary, one from a few days ago with audio but no transcript, and one whose speakers
-    /// were identified, one of them named.
+    /// were identified, one of them named. "Onboarding Redesign" holds the review and the
+    /// planning sync, "Finance" the call, and the voice note is in no project.
     @discardableResult
     static func samples(in context: ModelContext) -> [Meeting] {
         let now = Date.now
@@ -244,6 +261,17 @@ extension Meeting {
         planning.attendees = ["Maya Chen", "Jonas Weber", "Priya Raman"]
         planning.speakerNames = [1: "Maya Chen"]
         add(identifiedLines, to: planning, in: context)
+
+        let onboarding = Project(name: "Onboarding Redesign", color: .purple, symbol: "rectangle.on.rectangle")
+        let finance = Project(name: "Finance", color: .green, symbol: "chart.bar")
+        context.insert(onboarding)
+        context.insert(finance)
+        review.project = onboarding
+        planning.project = onboarding
+        call.project = finance
+        // The unfiled voice note shows the suggestion chip.
+        voiceNote.suggestedProjectID = onboarding.id
+        voiceNote.suggestionReasonRaw = ProjectSuggestionReason.topic.rawValue
 
         return [review, call, voiceNote, planning]
     }

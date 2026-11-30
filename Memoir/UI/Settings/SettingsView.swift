@@ -426,6 +426,15 @@ private struct IntelligencePane: View {
             }
 
             Section {
+                Toggle(isOn: $settings.suggestProjects) {
+                    Text("Suggest projects")
+                    Text("Proposes a project for meetings that are not in one yet, based on recurring events, attendees and topics.")
+                }
+            } footer: {
+                Text("Suggestions are made on this Mac. Nothing is filed into a project without you.")
+            }
+
+            Section {
                 LabeledContent("Apple Intelligence") {
                     statusLabel
                 }

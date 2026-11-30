@@ -59,11 +59,29 @@ nonisolated final class AppleIntelligence: Intelligence {
         history: [ChatTurn]
     ) async -> any ChatSessioning {
         warmSession.withLock { $0 = nil }
+        // Scoped here rather than by the caller, so no caller can hand a project chat the
+        // whole library by mistake.
+        let scoped: any TranscriptCorpus = if case .project(let id) = scope {
+            ProjectCorpus(base: corpus, projectID: id)
+        } else {
+            corpus
+        }
         return AppleChatSession(
             scope: scope,
-            index: RetrievalIndex(corpus: corpus),
+            index: RetrievalIndex(corpus: scoped),
             model: model,
             history: history
         )
+    }
+
+    func chooseProject(_ request: ProjectChoiceRequest) async throws -> UUID? {
+        guard model.availability == .available else {
+            throw IntelligenceError.unavailable(IntelligenceAvailability(model.availability))
+        }
+        do {
+            return try await ProjectChooser(model: model, request: request).run()
+        } catch {
+            throw IntelligenceError.from(error)
+        }
     }
 }

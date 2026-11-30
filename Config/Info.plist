@@ -13,5 +13,19 @@
 	<string>4u8Wh4nPO/+OhQvIo/c09iZRPJAMNUYLtJ3hujptUBc=</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
+	<!-- A meeting dragged from the library onto a project. Must match UTType.memoirMeeting. -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).meeting</string>
+			<key>UTTypeDescription</key>
+			<string>Memoir Meeting</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

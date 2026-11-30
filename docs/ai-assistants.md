@@ -51,9 +51,13 @@ are connected.
 
 | Tool | What it does |
 | --- | --- |
-| `list_meetings` | Lists meetings, newest first, with id, title, date, duration, attendees and a one-line overview. Optional: `from` and `to` (`YYYY-MM-DD`) and `limit`. |
-| `search_meetings` | Searches titles, summaries and transcripts for `query` and returns the best matches with the relevant transcript passages. Uses keyword and semantic search. Optional: `from` and `to`. |
-| `get_meeting` | Returns a meeting by `id` with its summary and action items. Pass `query` to also get the matching transcript passages, or `include_transcript` for the whole transcript (cut off if it's very long). |
+| `list_meetings` | Lists meetings, newest first, with id, title, date, duration, project, attendees and a one-line overview. Optional: `from` and `to` (`YYYY-MM-DD`), `project` and `limit`. |
+| `search_meetings` | Searches titles, summaries and transcripts for `query` and returns the best matches with the relevant transcript passages. Uses keyword and semantic search. Optional: `from` and `to`, and `project`. |
+| `list_projects` | Lists the projects you sort meetings into, with name, id and number of meetings. |
+| `get_meeting` | Returns a meeting by `id` with its project, its summary and action items. Pass `query` to also get the matching transcript passages, or `include_transcript` for the whole transcript (cut off if it's very long). |
+
+`project` takes a project name (not case sensitive) or an id from
+`list_projects`. If no project matches, the error lists the names that exist.
 
 Transcript passages look like `[mm:ss] Speaker: text`, with "You" or "Others"
 as the speaker.

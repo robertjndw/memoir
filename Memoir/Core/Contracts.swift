@@ -348,6 +348,82 @@ nonisolated struct MeetingDigest: Sendable, Identifiable, Hashable {
     var duration: TimeInterval
     var attendees: [String]
     var summary: MeetingSummary?
+    var project: ProjectRef? = nil
+}
+
+nonisolated struct ProjectRef: Sendable, Identifiable, Hashable {
+    let id: UUID
+    var name: String
+}
+
+// MARK: - Project suggestions
+
+/// What project suggestions know about one meeting, detached from the store.
+nonisolated struct MeetingProfile: Sendable, Hashable, Identifiable {
+    var digest: MeetingDigest
+    /// EventKit event identifier. Every occurrence of a recurring event shares it, apart from
+    /// occurrences the organizer edited on their own, which get a new one.
+    var calendarEventID: String?
+    /// False while the title is still the generated placeholder, which says nothing about the meeting.
+    var hasCustomTitle: Bool
+
+    var id: UUID { digest.id }
+}
+
+/// A project with the meetings already filed in it, most recent first.
+nonisolated struct ProjectCandidate: Sendable, Hashable, Identifiable {
+    var project: ProjectRef
+    var meetings: [MeetingProfile]
+
+    var id: UUID { project.id }
+}
+
+/// Why Memoir proposed a project. Stored by raw value in `Meeting.suggestionReasonRaw`, so
+/// never rename a case.
+nonisolated enum ProjectSuggestionReason: String, Sendable, CaseIterable, Codable {
+    /// Another occurrence of the same recurring meeting is in the project.
+    case series
+    /// The same people meet in the project's meetings.
+    case people
+    /// The project's meetings are about the same things.
+    case topic
+    /// The meeting mentions the project by name.
+    case name
+
+    /// One line for the suggestion's tooltip. `seriesCount` is how many meetings of the same
+    /// recurring event are in the project; without it the series line does without a number.
+    func explanation(projectName: String, seriesCount: Int? = nil) -> String {
+        switch self {
+        case .series:
+            switch seriesCount {
+            case let count? where count > 1:
+                String(localized: "Same recurring meeting as \(count) others in \(projectName)")
+            case 1:
+                String(localized: "Same recurring meeting as one in \(projectName)")
+            default:
+                String(localized: "Same recurring meeting as others in \(projectName)")
+            }
+        case .people:
+            String(localized: "Same people as other meetings in \(projectName)")
+        case .topic:
+            String(localized: "Similar to other meetings in \(projectName)")
+        case .name:
+            String(localized: "Mentions \(projectName)")
+        }
+    }
+}
+
+/// The ambiguous case of a project suggestion, handed to the language model to settle.
+nonisolated struct ProjectChoiceRequest: Sendable, Hashable {
+    nonisolated struct Candidate: Sendable, Hashable {
+        var project: ProjectRef
+        /// A few of the project's meetings, most similar to `meeting` first.
+        var examples: [MeetingDigest]
+    }
+
+    var meeting: MeetingDigest
+    /// Best scoring first. Only these can come back from `Intelligence.chooseProject`.
+    var candidates: [Candidate]
 }
 
 /// Read access to recorded meetings for retrieval during chat.
@@ -359,6 +435,8 @@ nonisolated protocol TranscriptCorpus: Sendable {
 nonisolated enum ChatScope: Sendable, Hashable {
     case meeting(UUID)
     case library
+    /// The meetings filed in one project, and nothing else.
+    case project(UUID)
 }
 
 nonisolated struct ChatTurn: Sendable, Hashable {
@@ -386,6 +464,9 @@ nonisolated protocol Intelligence: Sendable {
         corpus: any TranscriptCorpus,
         history: [ChatTurn]
     ) async -> any ChatSessioning
+    /// The id of the one candidate the meeting clearly belongs to, or nil when none does.
+    /// Never returns an id that is not among `request.candidates`.
+    func chooseProject(_ request: ProjectChoiceRequest) async throws -> UUID?
 }
 
 // MARK: - Calendar and detection (main actor)

@@ -16,6 +16,7 @@ final class AppSettings {
         static let identifySpeakers = "identifySpeakers"
         static let enhancedTranscription = "enhancedTranscription"
         static let menuBarTips = "menuBarTips"
+        static let suggestProjects = "suggestProjects"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -25,6 +26,8 @@ final class AppSettings {
     @ObservationIgnored var mcpEnabledChanged: (() -> Void)?
 
     var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Key.autoSummarize) } }
+    /// Propose a project for meetings that are not in one. Never files anything by itself.
+    var suggestProjects: Bool { didSet { defaults.set(suggestProjects, forKey: Key.suggestProjects) } }
     var detectMicrophoneApps: Bool {
         didSet { defaults.set(detectMicrophoneApps, forKey: Key.detectMicrophoneApps); detectionChanged?() }
     }
@@ -71,8 +74,10 @@ final class AppSettings {
             Key.detectCalendar: true,
             Key.detectCamera: true,
             Key.suggestStopping: true,
+            Key.suggestProjects: true,
         ])
         autoSummarize = defaults.bool(forKey: Key.autoSummarize)
+        suggestProjects = defaults.bool(forKey: Key.suggestProjects)
         detectMicrophoneApps = defaults.bool(forKey: Key.detectMicrophoneApps)
         detectCalendar = defaults.bool(forKey: Key.detectCalendar)
         detectCamera = defaults.bool(forKey: Key.detectCamera)

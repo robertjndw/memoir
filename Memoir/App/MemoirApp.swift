@@ -29,6 +29,7 @@ struct MemoirApp: App {
         .defaultSize(width: 1080, height: 700)
         .commands {
             MeetingMenuCommands()
+            LibraryMenuCommands()
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updater.checkForUpdates() }
                     .disabled(!Updater.isEnabled || !updater.canCheckForUpdates)

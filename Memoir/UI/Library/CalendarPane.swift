@@ -8,6 +8,8 @@ struct CalendarPane: View {
     @Binding var selectedDay: Date
     /// Narrows both the grid markers and the day list, so the grid shows which days have matches.
     var searchText: String = ""
+    /// Shown instead of the empty day when there is nothing to show on any day.
+    var emptyState = MeetingsEmptyState.noRecordings
 
     @Environment(\.calendar) private var calendar
     @Environment(\.meetingCommands) private var commands
@@ -28,7 +30,7 @@ struct CalendarPane: View {
                 if !dayMeetings.isEmpty {
                     Section(MeetingGrouping.title(for: selectedDay, calendar: calendar)) {
                         ForEach(dayMeetings) { meeting in
-                            MeetingRow(meeting: meeting)
+                            MeetingRow(meeting: meeting, isSelected: selection == meeting.id)
                                 .tag(meeting.id)
                                 .meetingActions(for: meeting)
                         }
@@ -49,7 +51,9 @@ struct CalendarPane: View {
     }
 
     @ViewBuilder private var emptyDay: some View {
-        if isSearching {
+        if meetings.isEmpty {
+            emptyState.view
+        } else if isSearching {
             ContentUnavailableView(
                 "No Results on This Day",
                 systemImage: "magnifyingglass",

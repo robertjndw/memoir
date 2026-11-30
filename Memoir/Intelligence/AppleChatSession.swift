@@ -1,7 +1,7 @@
 import Foundation
 import FoundationModels
 
-/// A conversation about one meeting or the whole library.
+/// A conversation about one meeting, one project, or the whole library.
 ///
 /// Every question runs in a fresh `LanguageModelSession` whose instructions carry a condensed
 /// copy of the recent conversation. Tool results from earlier questions would otherwise pile
@@ -120,12 +120,20 @@ actor AppleChatSession: ChatSessioning {
             )
             return LanguageModelSession(model: model, tools: [tool], instructions: withoutTranscript)
 
-        case .library:
+        case .library, .project:
+            // A project chat is the library chat over the project's meetings only: the index
+            // was built on a `ProjectCorpus`, so the tools below cannot see anything else.
             let digests = await index.digests()
             let recent = digests.prefix(compact ? 3 : 8).map { "- " + RetrievalIndex.meetingLine($0) }
+            var project: String?
+            if case .project(let id) = scope {
+                // Every digest here carries the project. With none, the name is simply unknown.
+                project = digests.lazy.compactMap(\.project).first { $0.id == id }?.name ?? ""
+            }
             let instructions = Prompts.libraryChatInstructions(
                 meetingCount: digests.count,
                 recentMeetings: recent.joined(separator: "\n"),
+                project: project,
                 history: history,
                 today: .now
             )

@@ -165,6 +165,31 @@ struct IntelligenceModelTests {
         #expect(listing.contains("Fieldnote"))
     }
 
+    /// Only the release planning is in the project. The hiring sync, which alone knows about the
+    /// Android finalists, is in the library the session is handed but must stay out of reach.
+    @Test func projectChatAnswersOnlyFromTheProject() async throws {
+        var corpus = IntelligenceFixtures.corpus()
+        let project = ProjectRef(id: UUID(), name: "Fieldnote 2.3")
+        corpus.digests = corpus.digests.map { digest in
+            var digest = digest
+            if digest.id == IntelligenceFixtures.releaseID { digest.project = project }
+            return digest
+        }
+        let session = await AppleIntelligence().makeChatSession(scope: .project(project.id), corpus: corpus, history: [])
+
+        let answer = try await collect(session.respond(to: "Why was the launch moved, and to when?"))
+        log("project chat: in project", answer)
+        #expect(answer.contains("13"))
+
+        let outside = try await collect(session.respond(
+            to: "Who were the finalists for the senior Android engineer role, and what salary are we offering?"
+        ))
+        log("project chat: outside project", outside)
+        #expect(!outside.contains("Aiko"))
+        #expect(!outside.contains("Tomasz"))
+        #expect(!outside.contains("140"))
+    }
+
     @Test func historySeedsFollowUps() async throws {
         let corpus = IntelligenceFixtures.corpus()
         let history = [

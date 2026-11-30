@@ -5,6 +5,8 @@ import Foundation
 nonisolated protocol MeetingLibrary: TranscriptCorpus {
     /// Task texts of the summary action items marked as done.
     func completedActionItems(of meetingID: UUID) async -> Set<String>
+    /// Every project, including those without meetings, which the meetings alone can't show.
+    func projects() async -> [ProjectRef]
 }
 
 nonisolated struct JSONRPCError: Error, Sendable, Equatable {
@@ -95,13 +97,21 @@ nonisolated struct MCPTools: Sendable {
             return await listMeetings(
                 from: try arguments.string("from"),
                 to: try arguments.string("to"),
+                project: try arguments.string("project"),
                 limit: try arguments.int("limit") ?? Self.defaultListLimit
             )
         case "search_meetings":
             guard let query = try arguments.string("query") else {
                 throw .invalidParams("search_meetings needs a \"query\" argument.")
             }
-            return await searchMeetings(query: query, from: try arguments.string("from"), to: try arguments.string("to"))
+            return await searchMeetings(
+                query: query,
+                from: try arguments.string("from"),
+                to: try arguments.string("to"),
+                project: try arguments.string("project")
+            )
+        case "list_projects":
+            return await listProjects()
         case "get_meeting":
             guard let id = try arguments.string("id") else {
                 throw .invalidParams("get_meeting needs an \"id\" argument.")
@@ -118,24 +128,30 @@ nonisolated struct MCPTools: Sendable {
 
     // MARK: list_meetings
 
-    func listMeetings(from: String?, to: String?, limit: Int) async -> MCPToolResult {
+    func listMeetings(from: String?, to: String?, project: String? = nil, limit: Int) async -> MCPToolResult {
         let range: (from: Date?, to: Date?)
+        let projectID: UUID?
         do {
             range = try dateRange(from: from, to: to)
+            projectID = try await resolveProject(project)
         } catch {
             return .failure(error.message)
         }
         let limit = min(max(limit, 1), Self.maxListLimit)
         let meetings = await indexSource.index().digests()
             .filter { RetrievalIndex.isInRange($0.date, from: range.from, to: range.to) }
+            .filter { projectID == nil || $0.project?.id == projectID }
         guard !meetings.isEmpty else {
-            return MCPToolResult(text: "There are no recorded meetings\(Self.rangeText(from: from, to: to)).")
+            return MCPToolResult(text: "There are no recorded meetings\(Self.projectText(project))\(Self.rangeText(from: from, to: to)).")
         }
 
         var entries: [String] = []
         var used = 0
         for meeting in meetings.prefix(limit) {
             var entry = "- \(meeting.title)\n  id: \(meeting.id.uuidString)\n  date: \(Prompts.format(meeting.date)), \(Prompts.durationText(meeting.duration))"
+            if let project = meeting.project {
+                entry += "\n  project: \(project.name)"
+            }
             if let attendees = Self.attendeeText(meeting.attendees) {
                 entry += "\n  attendees: \(attendees)"
             }
@@ -148,7 +164,7 @@ nonisolated struct MCPTools: Sendable {
             entries.append(entry)
         }
 
-        var text = "\(meetings.count) meeting\(meetings.count == 1 ? "" : "s")\(Self.rangeText(from: from, to: to)), newest first"
+        var text = "\(meetings.count) meeting\(meetings.count == 1 ? "" : "s")\(Self.projectText(project))\(Self.rangeText(from: from, to: to)), newest first"
         text += entries.count < meetings.count ? ", showing the first \(entries.count):\n\n" : ":\n\n"
         text += entries.joined(separator: "\n")
         if entries.count < meetings.count {
@@ -159,12 +175,14 @@ nonisolated struct MCPTools: Sendable {
 
     // MARK: search_meetings
 
-    func searchMeetings(query: String, from: String?, to: String?) async -> MCPToolResult {
+    func searchMeetings(query: String, from: String?, to: String?, project: String? = nil) async -> MCPToolResult {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return .failure("The query is empty. Pass the words to look for.") }
         let range: (from: Date?, to: Date?)
+        let projectID: UUID?
         do {
             range = try dateRange(from: from, to: to)
+            projectID = try await resolveProject(project)
         } catch {
             return .failure(error.message)
         }
@@ -172,6 +190,7 @@ nonisolated struct MCPTools: Sendable {
             query: query,
             from: range.from,
             to: range.to,
+            project: projectID,
             budget: searchBudget,
             estimator: estimator,
             maxMeetings: 6,
@@ -179,6 +198,21 @@ nonisolated struct MCPTools: Sendable {
             includeIDs: true
         )
         return MCPToolResult(text: result)
+    }
+
+    // MARK: list_projects
+
+    func listProjects() async -> MCPToolResult {
+        let projects = await library.projects().sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+        guard !projects.isEmpty else { return MCPToolResult(text: "There are no projects.") }
+        let digests = await indexSource.index().digests()
+        let entries = projects.map { project in
+            let count = digests.count { $0.project?.id == project.id }
+            return "- \(project.name)\n  id: \(project.id.uuidString)\n  meetings: \(count)"
+        }
+        return MCPToolResult(text: "\(projects.count) project\(projects.count == 1 ? "" : "s"):\n\n" + entries.joined(separator: "\n"))
     }
 
     // MARK: get_meeting
@@ -241,6 +275,9 @@ nonisolated struct MCPTools: Sendable {
             "date: \(Prompts.format(meeting.date))",
             "duration: \(Prompts.durationText(meeting.duration))",
         ]
+        if let project = meeting.project {
+            lines.append("project: \(project.name)")
+        }
         if let attendees = attendeeText(meeting.attendees) {
             lines.append("attendees: \(attendees)")
         }
@@ -273,6 +310,10 @@ nonisolated struct MCPTools: Sendable {
         return names.isEmpty ? nil : names.joined(separator: ", ")
     }
 
+    private static func projectText(_ project: String?) -> String {
+        project.map { " in project \"\($0.trimmingCharacters(in: .whitespacesAndNewlines))\"" } ?? ""
+    }
+
     private static func rangeText(from: String?, to: String?) -> String {
         switch (from, to) {
         case let (from?, to?): " from \(from) to \(to)"
@@ -296,6 +337,28 @@ nonisolated struct MCPTools: Sendable {
         return (start, end)
     }
 
+    /// Like dates, an unknown project is an error: ignoring it would answer from every meeting
+    /// while the client believes the answer is limited to one project.
+    private func resolveProject(_ project: String?) async throws(ToolFailure) -> UUID? {
+        guard let project else { return nil }
+        let wanted = project.trimmingCharacters(in: .whitespacesAndNewlines)
+        let projects = await library.projects()
+        if let uuid = UUID(uuidString: wanted), let match = projects.first(where: { $0.id == uuid }) {
+            return match.id
+        }
+        let matches = projects.filter { $0.name.compare(wanted, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+        if matches.count == 1 { return matches[0].id }
+        if matches.count > 1 {
+            throw ToolFailure(
+                message: "More than one project is named \"\(wanted)\". Pass the id from list_projects: "
+                    + matches.map { $0.id.uuidString }.joined(separator: ", ") + "."
+            )
+        }
+        let names = projects.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let known = names.isEmpty ? "There are no projects." : "Projects: " + names.map { "\"\($0)\"" }.joined(separator: ", ") + "."
+        throw ToolFailure(message: "\"\(project)\" is not a project name or id. \(known)")
+    }
+
     private struct ToolFailure: Error {
         let message: String
     }
@@ -309,14 +372,18 @@ nonisolated struct MCPTools: Sendable {
             object["description"] = .string(description)
             return .object(object)
         }
+        func projectParameter(_ description: String) -> JSONValue {
+            ["type": "string", "minLength": 1, "description": .string(description)]
+        }
         return [
             tool(
                 name: "list_meetings",
                 title: "List meetings",
-                description: "Lists the user's recorded meetings, newest first, with id, title, date, duration, attendees and a one-line overview. Use it to browse meetings in a date range or to find a meeting's id.",
+                description: "Lists the user's recorded meetings, newest first, with id, title, date, duration, project, attendees and a one-line overview. Use it to browse meetings in a date range or project, or to find a meeting's id.",
                 properties: [
                     "from": dayParameter("First day to include, as YYYY-MM-DD in the user's time zone. Omit for no lower limit."),
                     "to": dayParameter("Last day to include, as YYYY-MM-DD in the user's time zone. Omit for no upper limit."),
+                    "project": projectParameter("Only meetings in this project, by name (not case sensitive) or id from list_projects. Omit for all meetings."),
                     "limit": [
                         "type": "integer",
                         "minimum": 1,
@@ -339,13 +406,21 @@ nonisolated struct MCPTools: Sendable {
                     ],
                     "from": dayParameter("Only meetings on or after this day, as YYYY-MM-DD. Omit to search all."),
                     "to": dayParameter("Only meetings on or before this day, as YYYY-MM-DD. Omit to search all."),
+                    "project": projectParameter("Only meetings in this project, by name (not case sensitive) or id from list_projects. Omit to search all."),
                 ],
                 required: ["query"]
             ),
             tool(
+                name: "list_projects",
+                title: "List projects",
+                description: "Lists the projects the user sorts meetings into, with name, id and number of meetings. Use it to find the project names and ids that list_meetings and search_meetings accept.",
+                properties: [:],
+                required: []
+            ),
+            tool(
                 name: "get_meeting",
                 title: "Get meeting",
-                description: "Returns one meeting by id: title, date, duration, attendees and its summary (overview, key points, decisions, action items with completion state). Pass query to also get the transcript passages that best match it, or include_transcript to get the full transcript. Prefer query for long meetings.",
+                description: "Returns one meeting by id: title, date, duration, project, attendees and its summary (overview, key points, decisions, action items with completion state). Pass query to also get the transcript passages that best match it, or include_transcript to get the full transcript. Prefer query for long meetings.",
                 properties: [
                     "id": [
                         "type": "string",

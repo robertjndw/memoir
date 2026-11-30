@@ -198,3 +198,134 @@ nonisolated enum IntelligenceFixtures {
         )
     }
 }
+
+// MARK: - Projects
+
+/// The projects of the same small product team, with the meetings a few weeks of work would
+/// have filed in them, and new meetings to file. Several people work across projects, as
+/// they do in a real team, which is what makes the people signal ambiguous on its own.
+nonisolated enum ProjectFixtures {
+    static let fieldnote = ProjectRef(id: UUID(), name: "Fieldnote 2.3")
+    static let acme = ProjectRef(id: UUID(), name: "Acme Logistics")
+    static let hiring = ProjectRef(id: UUID(), name: "Android hiring")
+    static let roadmap = ProjectRef(id: UUID(), name: "Q3 roadmap")
+
+    static let releaseWeeklyEvent = "EVT-RELEASE-WEEKLY"
+
+    static func meeting(
+        _ title: String,
+        daysAgo: Double,
+        attendees: [String],
+        overview: String? = nil,
+        keyPoints: [String] = [],
+        event: String? = nil,
+        customTitle: Bool = true,
+        now: Date = .now
+    ) -> MeetingProfile {
+        let summary = overview.map { MeetingSummary(title: title, overview: $0, keyPoints: keyPoints) }
+        return MeetingProfile(
+            digest: MeetingDigest(
+                id: UUID(), title: title, date: now.addingTimeInterval(-daysAgo * 86_400),
+                duration: 1800, attendees: attendees, summary: summary
+            ),
+            calendarEventID: event,
+            hasCustomTitle: customTitle
+        )
+    }
+
+    static let library: [ProjectCandidate] = [
+        ProjectCandidate(project: fieldnote, meetings: [
+            meeting("Fieldnote release weekly", daysAgo: 2, attendees: ["Priya Nair", "Marco Rossi", "Wen Li"],
+                    overview: "QA signed off the fix for the Android photo attachment crash. The PDF table export fix also made it into 2.3.",
+                    keyPoints: ["Crash free sessions on Android are back at 99.7 percent.", "Release notes are in review."],
+                    event: releaseWeeklyEvent),
+            meeting("Fieldnote 2.3 beta feedback", daysAgo: 6, attendees: ["Priya Nair", "Lena Hoffmann"],
+                    overview: "Beta testers like that search finds text inside photos but want results sorted by relevance. The App Store screenshots still show the old search screen.",
+                    keyPoints: ["Relevance sorting moves to 2.4.", "Lena updates the screenshots by May 10."]),
+            meeting("Fieldnote release weekly", daysAgo: 9, attendees: ["Priya Nair", "Marco Rossi", "Wen Li"],
+                    overview: "Marco's fix for the HEIC downscaling crash is in review. QA needs four working days once it is merged.",
+                    keyPoints: ["The launch slips from May 6 to May 13.", "iOS is ready to ship."],
+                    event: releaseWeeklyEvent),
+            meeting("Fieldnote 2.3 release planning", daysAgo: 12, attendees: ["Priya Nair"],
+                    overview: "Sam and Priya moved the Fieldnote 2.3 launch from May 6 to May 13 because of an Android photo attachment crash.",
+                    keyPoints: ["Android crash affects 4 percent of photo sessions.", "Marketing wants one announcement for both platforms."]),
+        ]),
+        ProjectCandidate(project: acme, meetings: [
+            meeting("Acme credit request", daysAgo: 3, attendees: ["Karen Holt", "Jonas Weber"],
+                    overview: "Karen and Jonas agreed to offer Acme Logistics a one month service credit for the sync outage.",
+                    keyPoints: ["Credit of about 9,000 dollars.", "Karen replies to the Acme account manager by Friday."]),
+            meeting("Acme Logistics QBR", daysAgo: 10, attendees: ["Karen Holt", "Tom Becker", "Anna Schulz"],
+                    overview: "Quarterly business review with Acme Logistics: field team usage grew 20 percent, the sync outage, and the enterprise plan renewal in September.",
+                    keyPoints: ["Acme wants resumable uploads for warehouse inspection videos.", "Renewal talks start in August."]),
+            meeting("Acme escalation: sync timeouts", daysAgo: 15, attendees: ["Priya Nair", "Jonas Weber"],
+                    overview: "Sync fails for a third of Acme's 300 devices because their inspection videos exceed 200 megabytes. Jonas raises the server timeout to 300 seconds.",
+                    keyPoints: ["Resumable uploads go to the Q3 roadmap discussion."]),
+        ]),
+        ProjectCandidate(project: hiring, meetings: [
+            meeting("Senior Android engineer debrief", daysAgo: 5, attendees: ["Marco Rossi", "Nina Park"],
+                    overview: "The interviewers compared the two finalists, Tomasz and Aiko. Aiko was stronger on architecture and offline sync, Tomasz on testing.",
+                    keyPoints: ["Everyone prefers Aiko.", "Nina checks the salary band with HR."]),
+            meeting("Android hiring sync", daysAgo: 13, attendees: ["Priya Nair"],
+                    overview: "Priya and Sam chose Aiko for the senior Android engineer role at 140,000, with a signing bonus still to check with HR.",
+                    keyPoints: ["Tomasz is kept in mind for the backend role.", "The designer role stays on hold until July."]),
+        ]),
+        ProjectCandidate(project: roadmap, meetings: [
+            meeting("Roadmap review with leadership", daysAgo: 4, attendees: ["Daniel Okafor", "Karen Holt"],
+                    overview: "Leadership reviewed the Q3 roadmap draft and asked for effort estimates before ranking resumable uploads against the tablet layout.",
+                    keyPoints: ["The Windows desktop app is out of Q3."]),
+            meeting("Q3 roadmap draft", daysAgo: 11, attendees: ["Priya Nair", "Marco Rossi", "Jonas Weber"],
+                    overview: "First draft of the Q3 roadmap: relevance sorting in search, resumable uploads and the tablet layout. The Windows app moves to Q4 at the earliest.",
+                    keyPoints: ["Tablet usage grew 40 percent this year.", "Estimates from Marco and Jonas by Wednesday."]),
+        ]),
+    ]
+
+    // New meetings to file, each with what should happen to it.
+
+    /// Belongs in Fieldnote: the release team and the release itself.
+    static let goNoGo = meeting(
+        "Fieldnote 2.3 go/no-go", daysAgo: 0, attendees: ["Priya Nair", "Marco Rossi", "Wen Li"],
+        overview: "Final go/no-go for the Fieldnote 2.3 launch on May 13. QA passed, the Android crash fix is verified and the release notes are done.",
+        keyPoints: ["Go for May 13 on both platforms.", "Lena's new App Store screenshots are uploaded."]
+    )
+
+    /// Belongs to Acme, with people who were only in one Acme meeting.
+    static let acmeRenewal = meeting(
+        "Renewal call", daysAgo: 0, attendees: ["Karen Holt", "Tom Becker"],
+        overview: "Acme Logistics wants to renew the enterprise plan in September but asks for a discount because of the sync outage.",
+        keyPoints: ["Tom needs a proposal by the end of the month.", "Resumable uploads would make the renewal easier."]
+    )
+
+    /// Belongs nowhere, though one of its people is everywhere.
+    static let officeMove = meeting(
+        "Office move update", daysAgo: 0, attendees: ["Hannah Berg", "Priya Nair"],
+        overview: "Facilities pushed the office move to the end of August because the new floor still needs network cabling. The team offsite in Lisbon on June 18 is confirmed.",
+        keyPoints: ["Travel budget is 800 euros per person."]
+    )
+
+    /// Exactly the release team, about something that is not the release.
+    static let teamLunch = meeting(
+        "Team lunch planning", daysAgo: 0, attendees: ["Priya Nair", "Marco Rossi", "Wen Li"],
+        overview: "Priya, Marco and Wen picked a restaurant for the team lunch next Friday and collected dietary needs.",
+        keyPoints: ["Lunch is at the Italian place at noon.", "Wen books a table for twelve."]
+    )
+
+    /// A one-on-one that touches two projects: no clear winner.
+    static let oneOnOne = meeting(
+        "Sync with Priya", daysAgo: 0, attendees: ["Priya Nair"],
+        overview: "Sam and Priya went through the roadmap estimates from Marco and Jonas and the offer for Aiko.",
+        keyPoints: ["Estimates are due Wednesday.", "HR approved the signing bonus."]
+    )
+
+    /// Hiring, but for another role and with people from elsewhere: plausible, not certain.
+    static let backendDebrief = meeting(
+        "Backend engineer debrief", daysAgo: 0, attendees: ["Nina Park", "Jonas Weber"],
+        overview: "Nina and Jonas discussed Tomasz for the backend engineer role. He was strong on testing and the team wants a second interview.",
+        keyPoints: ["Second interview next week."]
+    )
+
+    /// The next occurrence of the release weekly, right when it starts.
+    static let releaseWeeklyStarting = meeting(
+        "Fieldnote release weekly", daysAgo: 0, attendees: ["Priya Nair", "Marco Rossi", "Wen Li"],
+        event: releaseWeeklyEvent
+    )
+}

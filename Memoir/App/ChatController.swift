@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import SwiftData
 
-/// One persisted conversation: about a single meeting, or about the whole library.
+/// One persisted conversation: about a single meeting, one project, or the whole library.
 @Observable
 final class ChatController {
     let scope: ChatScope
@@ -28,14 +28,21 @@ final class ChatController {
         if case .meeting(let id) = scope { model?.meeting(with: id) } else { nil }
     }
 
+    private var project: Project? {
+        if case .project(let id) = scope { model?.project(with: id) } else { nil }
+    }
+
     private func storedMessages() -> [ChatMessage] {
         guard let model else { return [] }
         switch scope {
         case .meeting:
             return (meeting?.messages ?? []).sorted { $0.date < $1.date }
+        case .project:
+            return (project?.messages ?? []).sorted { $0.date < $1.date }
         case .library:
+            // The library conversation is whatever belongs to neither a meeting nor a project.
             let descriptor = FetchDescriptor<ChatMessage>(
-                predicate: #Predicate { $0.meeting == nil },
+                predicate: #Predicate { $0.meeting == nil && $0.project == nil },
                 sortBy: [SortDescriptor(\.date)]
             )
             return (try? model.context.fetch(descriptor)) ?? []
@@ -114,13 +121,24 @@ final class ChatController {
 
     private func append(_ role: ChatTurn.Role, _ text: String) {
         guard let model else { return }
-        let meeting = meeting
-        // A meeting's chat whose meeting is gone must not save anything: a message without a
-        // meeting would show up in the Ask Memoir conversation.
-        if scope != .library, meeting == nil { return }
-        let message = ChatMessage(role: role, text: text)
-        model.context.insert(message)
-        message.meeting = meeting
+        // A message without an owner is part of the Ask Memoir conversation, so a scoped chat
+        // whose owner is gone must not save anything.
+        let message: ChatMessage
+        switch scope {
+        case .meeting:
+            guard let meeting else { return }
+            message = ChatMessage(role: role, text: text)
+            model.context.insert(message)
+            message.meeting = meeting
+        case .project:
+            guard let project else { return }
+            message = ChatMessage(role: role, text: text)
+            model.context.insert(message)
+            message.project = project
+        case .library:
+            message = ChatMessage(role: role, text: text)
+            model.context.insert(message)
+        }
         messages.append(message)
     }
 }

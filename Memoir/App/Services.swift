@@ -90,6 +90,7 @@ private nonisolated struct InertIntelligence: Intelligence {
     {
         Session()
     }
+    func chooseProject(_ request: ProjectChoiceRequest) async throws -> UUID? { nil }
 }
 
 private final class InertCalendar: CalendarProviding {
