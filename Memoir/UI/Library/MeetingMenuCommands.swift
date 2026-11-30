@@ -11,6 +11,9 @@ struct FocusedMeeting {
     let rename: () -> Void
     /// Shows the transcript and puts the cursor in its find field.
     let find: () -> Void
+    /// Shows the transcript and opens the card for naming its speakers. Nil when no speakers
+    /// were told apart.
+    let nameSpeakers: (() -> Void)?
     /// Opens the project picker on the header chip.
     let chooseProject: () -> Void
     /// The project Memoir proposes, nil when the meeting is filed or nothing fits.
@@ -48,6 +51,8 @@ struct MeetingMenuCommands: Commands {
         CommandMenu("Meeting") {
             Button("Rename") { focused?.rename() }
                 .disabled(focused == nil)
+            Button("Name Speakers…") { focused?.nameSpeakers?() }
+                .disabled(focused?.nameSpeakers == nil)
             Button("Export as Markdown…") {
                 if let focused { focused.commands.export(focused.meeting) }
             }

@@ -12,6 +12,9 @@ final class PlaybackController {
     /// Increases with every seek, so views can tell a deliberate jump apart from playback simply
     /// moving on (the transcript resumes following along on a jump).
     private(set) var seekGeneration = 0
+    /// Set while a short excerpt plays, which pauses by itself at the end. Anything else the
+    /// listener does with playback ends the excerpt and leaves the audio playing on.
+    private(set) var clip: ClosedRange<TimeInterval>?
     var rate: Float = 1 {
         didSet { if isPlaying { player?.rate = rate } }
     }
@@ -45,12 +48,14 @@ final class PlaybackController {
                 // would briefly snap the transcript highlight back.
                 guard let self, self.player != nil, !self.isSeeking else { return }
                 self.currentTime = max(0, time.seconds)
+                self.endClipIfDone()
             }
         }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.clip = nil
                 self?.isPlaying = false
                 self?.currentTime = self?.duration ?? 0
             }
@@ -94,6 +99,7 @@ final class PlaybackController {
         statusObserver = nil
         isSeeking = false
         isPlaying = false
+        clip = nil
         isLoaded = false
         currentTime = 0
         duration = 0
@@ -104,6 +110,7 @@ final class PlaybackController {
 
     func togglePlayback() {
         guard isLoaded else { return }
+        clip = nil
         if isPlaying {
             player?.pause()
             isPlaying = false
@@ -119,6 +126,7 @@ final class PlaybackController {
 
     func seek(to time: TimeInterval, play: Bool = false) {
         guard isLoaded else { return }
+        clip = nil
         let upper = duration > 0 ? duration : time
         let target = min(max(0, time), upper)
         currentTime = target
@@ -139,11 +147,35 @@ final class PlaybackController {
         if play, !isPlaying, !atEnd { startPlaying() }
     }
 
+    /// Plays `range` and pauses at its end.
+    func playClip(_ range: ClosedRange<TimeInterval>) {
+        guard isLoaded else { return }
+        seek(to: range.lowerBound, play: true)
+        if isPlaying { clip = range }
+    }
+
+    /// Pauses only if an excerpt is what is playing, so closing the speaker card never stops
+    /// a recording the user was listening to.
+    func stopClip() {
+        guard clip != nil else { return }
+        clip = nil
+        if isPlaying {
+            player?.pause()
+            isPlaying = false
+        }
+    }
+
+    private func endClipIfDone() {
+        guard let clip, currentTime >= clip.upperBound else { return }
+        stopClip()
+    }
+
     /// A failed item never seeks or ticks again, so nothing would otherwise reset this state.
     private func itemDidFail() {
         guard player?.currentItem?.status == .failed else { return }
         isSeeking = false
         isPlaying = false
+        clip = nil
     }
 
     private func startPlaying() {
@@ -176,7 +208,11 @@ final class PlaybackController {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard let self, self.isPlaying, self.player == nil else { return }
                 self.currentTime = min(self.currentTime + 0.1 * Double(self.rate), self.duration)
-                if self.currentTime >= self.duration { self.isPlaying = false }
+                self.endClipIfDone()
+                if self.currentTime >= self.duration {
+                    self.isPlaying = false
+                    self.clip = nil
+                }
             }
         }
     }

@@ -813,6 +813,30 @@ final class AppModel {
         contentChanged(in: meeting.id)
     }
 
+    /// Names given to speakers in other meetings, most recent first. People who meet without a
+    /// calendar invite, around one microphone, are usually the same few people every time.
+    func recentSpeakerNames(excluding meeting: Meeting, limit: Int = 8) -> [String] {
+        let id = meeting.id
+        var descriptor = FetchDescriptor<Meeting>(
+            predicate: #Predicate { $0.speakerNamesData != nil && $0.id != id },
+            sortBy: [SortDescriptor(\.startDate, order: .reverse)]
+        )
+        // Enough meetings to find the regulars without decoding the whole library.
+        descriptor.fetchLimit = 40
+        let meetings = (try? context.fetch(descriptor)) ?? []
+        var seen = Set<String>()
+        var names: [String] = []
+        for other in meetings {
+            for name in other.speakerNames.sorted(by: { $0.key < $1.key }).map(\.value) {
+                let key = SpeakerNameSuggestions.normalized(name)
+                guard !key.isEmpty, seen.insert(key).inserted else { continue }
+                names.append(name)
+                if names.count == limit { return names }
+            }
+        }
+        return names
+    }
+
     /// Whether a numbered voice can be picked as the user. Only when the recording could not
     /// tell who that is, as in a meeting around one microphone.
     func canPickUser(in meeting: Meeting) -> Bool {

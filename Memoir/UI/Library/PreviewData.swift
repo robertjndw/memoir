@@ -300,7 +300,7 @@ extension Meeting {
         TranscriptLine(speaker: .others, start: 7, end: 13, text: "I drafted the roadmap. Onboarding is the first big item.", voice: 1),
         TranscriptLine(speaker: .others, start: 14, end: 19, text: "We should keep it to three steps like we said.", voice: 1),
         TranscriptLine(speaker: .others, start: 20, end: 26, text: "From the support side, the permissions step causes most tickets.", voice: 2),
-        TranscriptLine(speaker: .me, start: 27, end: 31, text: "Good to know. Can you send me the numbers?"),
+        TranscriptLine(speaker: .me, start: 27, end: 31, text: "Good to know. Priya, can you send me the numbers?"),
         TranscriptLine(speaker: .others, start: 32, end: 38, text: "I can pull those together by Thursday.", voice: 3),
         TranscriptLine(speaker: .others, start: 39, end: 44, text: "And I'll add the five most common questions.", voice: 2),
     ]

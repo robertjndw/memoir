@@ -31,12 +31,18 @@ struct SpeakerNameStyle: ShapeStyle {
     }
 }
 
-/// Calendar attendees offered when naming a speaker.
+/// Names offered when naming a speaker: the calendar's attendees, and people named in earlier
+/// meetings.
 nonisolated enum SpeakerNameSuggestions {
-    /// The attendees not yet given to any speaker, in invitation order. Once the user has typed
-    /// something, only the names containing it.
-    static func suggestions(attendees: [String], speakerNames: [Int: String], query: String = "") -> [String] {
-        let taken = Set(speakerNames.values.map(normalized))
+    /// The names not yet given to any speaker or listed in `excluding`, in the order given.
+    /// Once the user has typed something, only the names containing it.
+    static func suggestions(
+        attendees: [String],
+        speakerNames: [Int: String],
+        excluding: [String] = [],
+        query: String = ""
+    ) -> [String] {
+        let taken = Set((Array(speakerNames.values) + excluding).map(normalized))
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var seen = Set<String>()
         return attendees.filter { name in
@@ -46,7 +52,7 @@ nonisolated enum SpeakerNameSuggestions {
         }
     }
 
-    private static func normalized(_ name: String) -> String {
+    static func normalized(_ name: String) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }

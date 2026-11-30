@@ -189,7 +189,7 @@ private struct HoverCapsule<Content: View>: View {
 }
 
 /// Type to filter the projects, Return files the meeting in the highlighted one. A name that
-/// no project has yet can be created and filed in one go. Modelled on `SpeakerRenamePopover`.
+/// no project has yet can be created and filed in one go. Modelled on `SpeakerNamingCard`.
 struct ProjectPickerPopover: View {
     let meeting: Meeting
 
