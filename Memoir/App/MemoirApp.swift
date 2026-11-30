@@ -233,19 +233,16 @@ struct MenuBarLabel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
 
     @State private var now = Date.now
 
     var body: some View {
-        // Status items are rendered as templates, so state is carried by the glyph and motion, not colour.
-        HStack(spacing: 4) {
-            // Swap the glyph rather than add a second image. Status item labels don't reliably
-            // render more than one.
-            Image(systemName: glyph)
-                .symbolEffect(.pulse, options: .repeating, isActive: model.isRecording && !reduceMotion)
+        Group {
             if model.isRecording, let start = model.recordingStartDate {
-                Text(LibraryFormat.timecode(now.timeIntervalSince(start)))
-                    .monospacedDigit()
+                Image(nsImage: recordingImage(elapsed: now.timeIntervalSince(start)))
+            } else {
+                Image(systemName: "waveform")
             }
         }
         .accessibilityElement(children: .ignore)
@@ -257,14 +254,37 @@ struct MenuBarLabel: View {
         .task(id: model.isRecording) {
             while model.isRecording, !Task.isCancelled {
                 now = .now
-                try? await Task.sleep(for: .seconds(1))
+                // Sleep until the next full second of the recording. A flat 1s sleep drifts, and
+                // the timer would now and then skip or repeat a second (and stutter the blink).
+                let elapsed = model.recordingStartDate.map { now.timeIntervalSince($0) } ?? 0
+                let untilNextSecond = 1 - elapsed.truncatingRemainder(dividingBy: 1)
+                try? await Task.sleep(for: .seconds(untilNextSecond + 0.01))
             }
         }
     }
 
-    private var glyph: String {
-        guard model.isRecording else { return "waveform" }
-        return model.isMicrophoneMuted ? "mic.slash.circle.fill" : "record.circle.fill"
+    /// MenuBarExtra ignores `.monospacedDigit()` on a label's Text, so the timer changed width
+    /// every second and the item jumped around. Rendering glyph and timer into one image keeps the
+    /// digits fixed-width. It has to be one image, a second one gets dropped. That costs us
+    /// `.symbolEffect(.pulse)`, and faking a smooth pulse means redrawing many times a second, so
+    /// the glyph blinks with the timer instead.
+    private func recordingImage(elapsed: TimeInterval) -> NSImage {
+        let dimmed = !reduceMotion && Int(elapsed) % 2 == 1
+        let content = HStack(spacing: 4) {
+            Image(systemName: model.isMicrophoneMuted ? "mic.slash.circle.fill" : "record.circle.fill")
+                .opacity(dimmed ? 0.35 : 1)
+            Text(LibraryFormat.timecode(elapsed))
+                .monospacedDigit()
+        }
+        .font(Font(NSFont.menuBarFont(ofSize: 0)))
+
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = displayScale
+        let image = renderer.nsImage ?? NSImage()
+        // Template so it follows the menu bar's light/dark appearance. Colour is ignored anyway,
+        // which is why state is shown by glyph and blink.
+        image.isTemplate = true
+        return image
     }
 
     private var accessibilityLabel: LocalizedStringKey {
