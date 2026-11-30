@@ -21,12 +21,19 @@ nonisolated struct SpeakerSpan: Equatable, Sendable {
     }
 }
 
-/// Same colours as the speaker names in the transcript.
+/// Same colours as the speaker names in the transcript, for the waveforms. Anyone without a
+/// voice number gets `unvoicedSpeakerColor` rather than the transcript's `.secondary`, which
+/// is translucent and looks like a faded bar. `.primary` is pure white in dark mode and
+/// stands out more than the blue of "You".
 func speakerColor(_ speaker: SpeakerID?) -> Color {
-    guard let speaker else { return .primary }
+    guard let speaker else { return unvoicedSpeakerColor }
     if speaker.speaker == .me { return .accentColor }
-    return SpeakerPalette.color(for: speaker) ?? .primary
+    return SpeakerPalette.color(for: speaker) ?? unvoicedSpeakerColor
 }
+
+/// Opaque, so it is not mistaken for the faint silence dots of the live waveform. System gray
+/// is a bit lighter in dark mode and looks about equally strong on both backgrounds.
+let unvoicedSpeakerColor = Color(nsColor: .systemGray)
 
 /// Scrubber drawn over the recording's waveform, coloured by speaker.
 struct WaveformScrubber: View {

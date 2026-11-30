@@ -76,6 +76,9 @@ final class AppModel {
     private(set) var recordingState: RecordingState = .idle
     private(set) var recordingStartDate: Date?
     private(set) var levels = AudioLevels()
+    /// Fed for the whole recording, not just while a waveform is on screen, so one that
+    /// appears mid-recording already shows the last few seconds.
+    @ObservationIgnored let levelHistory = LevelHistory()
     /// Final lines of the recording in progress, in time order.
     private(set) var liveLines: [TranscriptLine] = []
     /// Text still being revised by the recognizer, per speaker.
@@ -325,6 +328,7 @@ final class AppModel {
         liveWords = [:]
         volatileText = [:]
         levels = AudioLevels()
+        levelHistory.reset()
         recordingStartDate = now
         recordingState = .recording(meeting.id)
         services.detector.setRecording(true)
@@ -334,7 +338,9 @@ final class AppModel {
 
         levelsTask = Task { [weak self] in
             for await levels in streams.levels {
-                self?.levels = levels
+                guard let self else { return }
+                self.levels = levels
+                levelHistory.record(levels, at: .now, silencing: silencedSources)
             }
         }
         // Ends by itself: the recorder finishes the stream when it stops.
@@ -497,6 +503,12 @@ final class AppModel {
         try? context.save()
         guard let meetingID, let meeting = meeting(with: meetingID) else { return .notStarted }
         return meeting.hasAudio ? .saved(meetingID) : .savedWithoutAudio(meetingID)
+    }
+
+    /// Sources whose meter should read as silence. After a mute the microphone meter still
+    /// takes its release time to fall, which would draw as speech that was never recorded.
+    private var silencedSources: Set<AudioSource> {
+        isMicrophoneMuted ? unavailableSources.union([.microphone]) : unavailableSources
     }
 
     func toggleMicrophoneMuted() async {
@@ -1280,6 +1292,7 @@ extension AppModel {
         unavailableSources = unavailable
         isMicrophoneMuted = microphoneMuted
         mutedSince = microphoneMuted ? elapsed : nil
+        levelHistory.simulateConversation { [weak self] in self?.silencedSources ?? [] }
     }
 
     /// For the transitional states that have no data of their own.

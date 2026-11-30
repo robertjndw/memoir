@@ -9,18 +9,13 @@ struct RecordingView: View {
 
             VStack(spacing: 8) {
                 LiveWaveform()
-                    .frame(height: 44)
+                    .frame(height: 36)
                 SourceLegend()
             }
             .padding(.horizontal, 8)
 
             ForEach(model.unavailableSources.sorted { $0.rawValue < $1.rawValue }, id: \.self) { source in
                 SourceWarning(source: source)
-                    .transition(.blurReplace)
-            }
-
-            if model.isMicrophoneMuted {
-                MutedNotice()
                     .transition(.blurReplace)
             }
 
@@ -107,7 +102,8 @@ private struct RecordingHeader: View {
     }
 }
 
-/// Also the VoiceOver element for the input levels.
+/// Also the VoiceOver element for the input levels. Muting is on purpose, so it is spelled
+/// out here in place rather than in a SourceWarning row that would shift the layout.
 private struct SourceLegend: View {
     @Environment(AppModel.self) private var model
 
@@ -130,13 +126,18 @@ private struct SourceLegend: View {
     ) -> some View {
         let unavailable = model.unavailableSources.contains(source)
         let muted = source == .microphone && model.isMicrophoneMuted
+        // An unavailable source already has its SourceWarning row right below.
+        let status: LocalizedStringKey? = muted && !unavailable ? "Muted" : nil
         return HStack(spacing: 5) {
-            Circle()
-                .fill(LiveWaveform.color(for: source))
-                .frame(width: 6, height: 6)
+            // The tinted symbol is the colour key for its waveform.
             Image(systemName: unavailable || muted ? mutedSymbol : symbol)
+                .foregroundStyle(LiveWaveform.color(for: source))
                 .contentTransition(.symbolEffect(.replace))
             Text(label)
+            if let status {
+                Text(status)
+                    .transition(.blurReplace)
+            }
         }
         .opacity(unavailable || muted ? 0.5 : 1)
         .accessibilityElement(children: .ignore)
@@ -210,23 +211,6 @@ struct SourceWarning: View {
         }
         .padding(.horizontal, 8)
         .accessibilityElement(children: .contain)
-    }
-}
-
-/// Not a SourceWarning, since muting is on purpose.
-struct MutedNotice: View {
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "info.circle.fill")
-                .foregroundStyle(.tint)
-                .accessibilityHidden(true)
-            Text("Your microphone is muted. Others are still recorded.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 8)
-        .accessibilityElement(children: .combine)
     }
 }
 
