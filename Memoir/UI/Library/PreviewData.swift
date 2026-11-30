@@ -216,8 +216,8 @@ private nonisolated struct PreviewIntelligence: Intelligence {
 extension Meeting {
     /// Sample meetings for previews: one finished with summary and transcript, one without a
     /// summary, one from a few days ago with audio but no transcript, and one whose speakers
-    /// were identified, one of them named. "Onboarding Redesign" holds the review and the
-    /// planning sync, "Finance" the call, and the voice note is in no project.
+    /// were identified, partly named. "Onboarding Redesign" holds the review, the planning
+    /// sync and the workshop, "Finance" the call, and the voice note is in no project.
     @discardableResult
     static func samples(in context: ModelContext) -> [Meeting] {
         let now = Date.now
@@ -268,7 +268,7 @@ extension Meeting {
         workshop.duration = 51 * 60
         workshop.hasAudio = true
         workshop.attendees = ["Maya Chen", "Jonas Weber"]
-        workshop.speakerNames = [2: "Maya Chen"]
+        workshop.speakerNames = [2: "Maya Chen", 3: "Sam Okafor"]
         add(inPersonLines, to: workshop, in: context)
 
         let onboarding = Project(name: "Onboarding Redesign", color: .purple, symbol: "rectangle.on.rectangle")
@@ -277,6 +277,8 @@ extension Meeting {
         context.insert(finance)
         review.project = onboarding
         planning.project = onboarding
+        // So naming the planning sync suggests the people who usually speak in the project.
+        workshop.project = onboarding
         call.project = finance
         // The unfiled voice note shows the suggestion chip.
         voiceNote.suggestedProjectID = onboarding.id

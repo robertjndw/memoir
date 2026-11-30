@@ -87,6 +87,58 @@ nonisolated enum SpeakerRoster {
     }
 }
 
+/// Someone who keeps speaking in a project's meetings.
+nonisolated struct SpeakerRegular: Equatable, Hashable {
+    let name: String
+    /// How many of the project's meetings they were named in.
+    let meetings: Int
+}
+
+nonisolated enum SpeakerRegulars {
+    /// The names given to speakers across a project's meetings, the most frequent first.
+    /// `meetings` holds each meeting's speaker names, newest meeting first: a tie goes to whoever
+    /// spoke most recently, since a team changes over time. A name counts once per meeting, and
+    /// spellings that differ only in case or accents are one person, shown as last written.
+    static func rank(_ meetings: [[String]]) -> [SpeakerRegular] {
+        var order: [String] = []
+        var spelling: [String: String] = [:]
+        var counts: [String: Int] = [:]
+        for names in meetings {
+            var inMeeting = Set<String>()
+            for name in names {
+                let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = SpeakerNameSuggestions.normalized(name)
+                guard !key.isEmpty, inMeeting.insert(key).inserted else { continue }
+                if counts[key] == nil {
+                    order.append(key)
+                    spelling[key] = name
+                }
+                counts[key, default: 0] += 1
+            }
+        }
+        return order.enumerated()
+            .sorted { (counts[$0.element]!, -$0.offset) > (counts[$1.element]!, -$1.offset) }
+            .map { SpeakerRegular(name: spelling[$0.element]!, meetings: counts[$0.element]!) }
+    }
+
+    /// `names` with the project's regulars first, most frequent first, and everyone else after
+    /// them in their original order. For a calendar invite, where who actually speaks matters
+    /// more than the order the organizer typed the guests in.
+    static func ordered(_ names: [String], by regulars: [SpeakerRegular]) -> [String] {
+        let rank = Dictionary(
+            regulars.enumerated().map { (SpeakerNameSuggestions.normalized($0.element.name), $0.offset) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return names.enumerated()
+            .sorted { lhs, rhs in
+                let left = rank[SpeakerNameSuggestions.normalized(lhs.element)] ?? .max
+                let right = rank[SpeakerNameSuggestions.normalized(rhs.element)] ?? .max
+                return (left, lhs.offset) < (right, rhs.offset)
+            }
+            .map(\.element)
+    }
+}
+
 /// A name the transcript itself points to for a voice.
 nonisolated struct SpeakerNameClue: Equatable {
     enum Reason: Equatable {

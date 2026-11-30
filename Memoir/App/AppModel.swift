@@ -837,6 +837,19 @@ final class AppModel {
         return names
     }
 
+    /// The people who usually speak in the meeting's project, most frequent first, along with
+    /// that project. Falls back to the suggested project, since in-person meetings usually get
+    /// named before anyone files them, and a wrong guess only means a few unhelpful names.
+    func speakerRegulars(for meeting: Meeting) -> (project: Project, regulars: [SpeakerRegular])? {
+        guard let project = meeting.project ?? suggestedProject(for: meeting) else { return nil }
+        let names = project.meetings
+            .filter { $0.id != meeting.id && $0.speakerNamesData != nil }
+            .sorted { $0.startDate > $1.startDate }
+            .map { $0.speakerNames.sorted { $0.key < $1.key }.map(\.value) }
+        let regulars = SpeakerRegulars.rank(names)
+        return regulars.isEmpty ? nil : (project, regulars)
+    }
+
     /// Whether a numbered voice can be picked as the user. Only when the recording could not
     /// tell who that is, as in a meeting around one microphone.
     func canPickUser(in meeting: Meeting) -> Bool {

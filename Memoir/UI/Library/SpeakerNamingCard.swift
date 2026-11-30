@@ -18,6 +18,7 @@ struct SpeakerNamingCard: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var recent: [String] = []
+    @State private var regulars: (project: Project, regulars: [SpeakerRegular])?
     /// After the user plays one speaker, the next ones play as they come up, since they are
     /// going by voice.
     @State private var isListening = false
@@ -29,7 +30,8 @@ struct SpeakerNamingCard: View {
     var body: some View {
         let lines = meeting.sortedLines
         let profiles = SpeakerRoster.profiles(from: lines)
-        let clues = SpeakerNameClues.clues(in: lines, candidates: meeting.attendees + recent)
+        let regularNames = regulars?.regulars.map(\.name) ?? []
+        let clues = SpeakerNameClues.clues(in: lines, candidates: meeting.attendees + regularNames + recent)
         VStack(alignment: .leading, spacing: 0) {
             if let profile = profiles.first(where: { $0.voice == voice }) {
                 ZStack(alignment: .top) {
@@ -38,6 +40,7 @@ struct SpeakerNamingCard: View {
                         profile: profile,
                         clue: clues[profile.voice],
                         recent: recent,
+                        regulars: regulars,
                         playback: playback,
                         isIdentifying: isIdentifying,
                         commit: { commit($0, for: profile, in: profiles) },
@@ -64,7 +67,11 @@ struct SpeakerNamingCard: View {
         }
         .frame(width: 320)
         .disabled(isIdentifying)
-        .task(id: meeting.id) { recent = model.recentSpeakerNames(excluding: meeting) }
+        // Filing the meeting while the card is open changes which project the regulars come from.
+        .task(id: [meeting.id, meeting.project?.id, meeting.suggestedProjectID]) {
+            recent = model.recentSpeakerNames(excluding: meeting)
+            regulars = model.speakerRegulars(for: meeting)
+        }
         .onChange(of: voice) { _, voice in
             if isListening, let clip = profiles.first(where: { $0.voice == voice })?.clip {
                 playback?.playClip(clip)
@@ -186,6 +193,7 @@ private struct SpeakerNamingPage: View {
     let profile: SpeakerProfile
     let clue: SpeakerNameClue?
     let recent: [String]
+    let regulars: (project: Project, regulars: [SpeakerRegular])?
     let playback: PlaybackController?
     let isIdentifying: Bool
     let commit: (String) -> Void
@@ -204,6 +212,7 @@ private struct SpeakerNamingPage: View {
         profile: SpeakerProfile,
         clue: SpeakerNameClue?,
         recent: [String],
+        regulars: (project: Project, regulars: [SpeakerRegular])?,
         playback: PlaybackController?,
         isIdentifying: Bool,
         commit: @escaping (String) -> Void,
@@ -215,6 +224,7 @@ private struct SpeakerNamingPage: View {
         self.profile = profile
         self.clue = clue
         self.recent = recent
+        self.regulars = regulars
         self.playback = playback
         self.isIdentifying = isIdentifying
         self.commit = commit
@@ -316,16 +326,25 @@ private struct SpeakerNamingPage: View {
             )
             return available.isEmpty ? nil : clue
         }
+        let clueName = clue.map { [$0.name] } ?? []
+        let ranked = regulars?.regulars ?? []
         let attendees = SpeakerNameSuggestions.suggestions(
-            attendees: meeting.attendees,
+            attendees: SpeakerRegulars.ordered(meeting.attendees, by: ranked),
             speakerNames: meeting.speakerNames,
-            excluding: clue.map { [$0.name] } ?? [],
+            excluding: clueName,
+            query: query
+        )
+        // Regulars who are also invited already show as attendees, nearer the top.
+        let usual = SpeakerNameSuggestions.suggestions(
+            attendees: ranked.map(\.name),
+            speakerNames: meeting.speakerNames,
+            excluding: meeting.attendees + clueName,
             query: query
         )
         let recent = SpeakerNameSuggestions.suggestions(
             attendees: recent,
             speakerNames: meeting.speakerNames,
-            excluding: meeting.attendees + (clue.map { [$0.name] } ?? []),
+            excluding: meeting.attendees + ranked.map(\.name) + clueName,
             query: query
         )
 
@@ -359,19 +378,44 @@ private struct SpeakerNamingPage: View {
                     SpeakerAvatar(speaker: .me, size: 18)
                 }
             }
-            section("Attendees", names: attendees)
+            section(names: attendees) { Text("Attendees") }
+            if let project = regulars?.project {
+                // Same symbol and colour as the project chip in the header.
+                section(names: isTyping ? usual : Array(usual.prefix(5)), help: { help(for: $0, in: project) }) {
+                    Label {
+                        Text("Usually in \(project.name)")
+                    } icon: {
+                        Image(systemName: project.symbol)
+                            .imageScale(.small)
+                            .foregroundStyle(ProjectGlyphStyle(color: project.color))
+                    }
+                    .labelStyle(.titleAndIcon)
+                }
+            }
             // Past names are a long tail, so only a few unless the user is looking for one.
-            section("Named Before", names: isTyping ? recent : Array(recent.prefix(4)))
+            section(names: isTyping ? recent : Array(recent.prefix(4))) { Text("Named Before") }
         }
     }
 
+    private func help(for name: String, in project: Project) -> String? {
+        guard let count = regulars?.regulars.first(where: { $0.name == name })?.meetings else { return nil }
+        return count == 1
+            ? String(localized: "Spoke in a meeting in \(project.name)")
+            : String(localized: "Spoke in \(count) meetings in \(project.name)")
+    }
+
     @ViewBuilder
-    private func section(_ title: LocalizedStringKey, names: [String]) -> some View {
+    private func section(
+        names: [String],
+        help: @escaping (String) -> String? = { _ in nil },
+        @ViewBuilder title: () -> some View
+    ) -> some View {
         if !names.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                title()
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .padding(.horizontal, 6)
                     .accessibilityAddTraits(.isHeader)
                 ForEach(names, id: \.self) { name in
@@ -380,6 +424,7 @@ private struct SpeakerNamingPage: View {
                     } icon: {
                         PersonAvatar(name: name, size: 18)
                     }
+                    .help(help(name) ?? "")
                 }
             }
         }

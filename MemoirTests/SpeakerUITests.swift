@@ -77,6 +77,40 @@ struct SpeakerUITests {
             == ["Jonas Weber"])
     }
 
+    // MARK: - Project regulars
+
+    @Test func regularsAreRankedByHowManyMeetingsTheySpokeIn() {
+        // Newest meeting first.
+        let regulars = SpeakerRegulars.rank([
+            ["Sam Okafor", "Maya Chen"],
+            ["Maya Chen", "Jonas Weber"],
+            ["Jonas Weber", "maya chen"],
+        ])
+        #expect(regulars == [
+            SpeakerRegular(name: "Maya Chen", meetings: 3),
+            SpeakerRegular(name: "Jonas Weber", meetings: 2),
+            SpeakerRegular(name: "Sam Okafor", meetings: 1),
+        ])
+    }
+
+    @Test func regularsTieGoesToWhoeverSpokeMostRecently() {
+        let regulars = SpeakerRegulars.rank([["Priya"], ["Lena"], ["Priya", "Lena"]])
+        #expect(regulars.map(\.name) == ["Priya", "Lena"])
+    }
+
+    @Test func regularsCountOncePerMeetingAndSkipBlanks() {
+        let regulars = SpeakerRegulars.rank([["Zoë", "ZOE", " "], ["zoe"]])
+        // Spelled as most recently written.
+        #expect(regulars == [SpeakerRegular(name: "Zoë", meetings: 2)])
+    }
+
+    @Test func attendeesWhoUsuallySpeakComeFirst() {
+        let regulars = [SpeakerRegular(name: "Priya Raman", meetings: 4), SpeakerRegular(name: "maya chen", meetings: 2)]
+        let attendees = ["Ana", "Maya Chen", "Bo", "Priya Raman"]
+        #expect(SpeakerRegulars.ordered(attendees, by: regulars) == ["Priya Raman", "Maya Chen", "Ana", "Bo"])
+        #expect(SpeakerRegulars.ordered(attendees, by: []) == attendees)
+    }
+
     // MARK: - Roster
 
     private func said(
