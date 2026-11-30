@@ -9,7 +9,7 @@ extension Services {
             speechModels: SpeechModelManager(),
             optionalModels: FluidModelStore(),
             enhancer: FluidEnhancer(),
-            intelligence: AppleIntelligence(),
+            intelligence: IntelligenceRouter(),
             calendar: calendar,
             detector: MeetingDetector(calendar: calendar),
             hints: MeetingHintRouter()

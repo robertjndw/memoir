@@ -17,13 +17,27 @@ final class AppSettings {
         static let enhancedTranscription = "enhancedTranscription"
         static let menuBarTips = "menuBarTips"
         static let suggestProjects = "suggestProjects"
+        static let intelligenceProvider = "intelligenceProvider"
+        static let customModelURL = "customModelURL"
+        static let customModelName = "customModelName"
+        static let customModelContextSize = "customModelContextSize"
     }
+
+    /// Keychain account of the custom model's API key.
+    static let customModelKeyAccount = "customModelAPIKey"
 
     @ObservationIgnored private let defaults: UserDefaults
     /// Called after any detection-related setting changed.
     @ObservationIgnored var detectionChanged: (() -> Void)?
     /// Called after `mcpEnabled` changed.
     @ObservationIgnored var mcpEnabledChanged: (() -> Void)?
+    /// Called after the language model or its server changed.
+    @ObservationIgnored var intelligenceChanged: (() -> Void)?
+    @ObservationIgnored private let secrets: any SecretStore
+    /// The keychain is only read once a custom model is in use, so everyone else never sees
+    /// a keychain prompt from Memoir.
+    @ObservationIgnored private var hasLoadedAPIKey = false
+    @ObservationIgnored private var isRestoringAPIKey = false
 
     var autoSummarize: Bool { didSet { defaults.set(autoSummarize, forKey: Key.autoSummarize) } }
     /// Propose a project for meetings that are not in one. Never files anything by itself.
@@ -67,8 +81,49 @@ final class AppSettings {
         didSet { defaults.set(enhancedTranscription, forKey: Key.enhancedTranscription) }
     }
 
-    init(defaults: UserDefaults = .standard) {
+    /// Off means no summaries and no chat at all, whatever `autoSummarize` says.
+    var intelligenceProvider: IntelligenceProvider {
+        didSet {
+            guard intelligenceProvider != oldValue else { return }
+            defaults.set(intelligenceProvider.rawValue, forKey: Key.intelligenceProvider)
+            loadAPIKeyIfNeeded()
+            intelligenceChanged?()
+        }
+    }
+    var customModelURL: String {
+        didSet {
+            guard customModelURL != oldValue else { return }
+            defaults.set(customModelURL, forKey: Key.customModelURL)
+            intelligenceChanged?()
+        }
+    }
+    var customModelName: String {
+        didSet {
+            guard customModelName != oldValue else { return }
+            defaults.set(customModelName, forKey: Key.customModelName)
+            intelligenceChanged?()
+        }
+    }
+    var customModelContextSize: Int {
+        didSet {
+            guard customModelContextSize != oldValue else { return }
+            defaults.set(customModelContextSize, forKey: Key.customModelContextSize)
+            intelligenceChanged?()
+        }
+    }
+    /// Kept in the keychain, never in the user defaults, which any process of the user can read.
+    var customModelAPIKey: String {
+        didSet {
+            guard customModelAPIKey != oldValue, !isRestoringAPIKey else { return }
+            hasLoadedAPIKey = true
+            secrets.set(customModelAPIKey, for: Self.customModelKeyAccount)
+            intelligenceChanged?()
+        }
+    }
+
+    init(defaults: UserDefaults = .standard, secrets: any SecretStore = KeychainSecretStore()) {
         self.defaults = defaults
+        self.secrets = secrets
         defaults.register(defaults: [
             Key.autoSummarize: true,
             Key.detectMicrophoneApps: true,
@@ -76,6 +131,8 @@ final class AppSettings {
             Key.detectCamera: true,
             Key.suggestStopping: true,
             Key.suggestProjects: true,
+            Key.intelligenceProvider: IntelligenceProvider.appleIntelligence.rawValue,
+            Key.customModelContextSize: CustomModelConfiguration.defaultContextSize,
         ])
         autoSummarize = defaults.bool(forKey: Key.autoSummarize)
         suggestProjects = defaults.bool(forKey: Key.suggestProjects)
@@ -90,6 +147,34 @@ final class AppSettings {
         mcpEnabled = defaults.bool(forKey: Key.mcpEnabled)
         identifySpeakers = defaults.bool(forKey: Key.identifySpeakers)
         enhancedTranscription = defaults.bool(forKey: Key.enhancedTranscription)
+        intelligenceProvider = defaults.string(forKey: Key.intelligenceProvider)
+            .flatMap(IntelligenceProvider.init) ?? .appleIntelligence
+        customModelURL = defaults.string(forKey: Key.customModelURL) ?? ""
+        customModelName = defaults.string(forKey: Key.customModelName) ?? ""
+        customModelContextSize = defaults.integer(forKey: Key.customModelContextSize)
+        customModelAPIKey = ""
+        loadAPIKeyIfNeeded()
+    }
+
+    private func loadAPIKeyIfNeeded() {
+        guard intelligenceProvider == .custom, !hasLoadedAPIKey else { return }
+        hasLoadedAPIKey = true
+        // Without the flag the key would be written straight back to where it came from.
+        isRestoringAPIKey = true
+        customModelAPIKey = secrets.string(for: Self.customModelKeyAccount) ?? ""
+        isRestoringAPIKey = false
+    }
+
+    var intelligenceConfiguration: IntelligenceConfiguration {
+        IntelligenceConfiguration(
+            provider: intelligenceProvider,
+            custom: CustomModelConfiguration(
+                baseURL: customModelURL,
+                apiKey: customModelAPIKey,
+                model: customModelName,
+                contextSize: max(customModelContextSize, CustomModelConfiguration.minimumContextSize)
+            )
+        )
     }
 
     var transcriptionLocale: Locale {

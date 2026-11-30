@@ -33,24 +33,12 @@ nonisolated final class AppleIntelligence: Intelligence {
     }
 
     func summarize(_ request: SummaryRequest) -> AsyncThrowingStream<SummaryProgress, Error> {
-        let model = model
         warmSession.withLock { $0 = nil }
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    guard model.availability == .available else {
-                        throw IntelligenceError.unavailable(IntelligenceAvailability(model.availability))
-                    }
-                    let summarizer = Summarizer(model: model, request: request) { continuation.yield($0) }
-                    let summary = try await summarizer.run()
-                    continuation.yield(.finished(summary))
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: IntelligenceError.from(error))
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
+        guard model.availability == .available else {
+            let error = IntelligenceError.unavailable(IntelligenceAvailability(model.availability))
+            return AsyncThrowingStream { $0.finish(throwing: error) }
         }
+        return Summarizer.stream(backend: AppleGenerationBackend(model: model), request: request)
     }
 
     func makeChatSession(

@@ -81,6 +81,33 @@ nonisolated enum Prompts {
             """
     }
 
+    /// For models without guided generation: the shape `GeneratedSummary` enforces on the
+    /// system model, spelled out. Keep the two in step.
+    static let summaryJSONFormat = """
+        Reply with a single JSON object and nothing else: no Markdown, no code fence, no text \
+        before or after it. Use exactly these keys, in this order:
+        {"overview": "", "title": "", "keyPoints": [""], "decisions": [""], "actionItems": [{"task": "", "owner": null}]}
+        - overview: Two to four short sentences naming the main subject and the most important \
+        outcomes. Do not list every topic. Do not describe the meeting itself, for example \
+        "the meeting ended with a recap".
+        - title: A short, specific title of three to eight words naming the main topic, for \
+        example "Q3 launch timeline review". Not a generic title like "Team meeting".
+        - keyPoints: At most 10. The most important points, each one short, specific sentence \
+        stating a fact or outcome. Cover every major topic in order. No repetition.
+        - decisions: At most 6. Choices the participants explicitly agreed on, such as a new \
+        date, an approved amount or a selected option. Not tasks. An empty list if nothing was decided.
+        - actionItems: At most 10. Concrete tasks someone committed to or was asked to do, one \
+        task per item, each task starting with a verb. An empty list if there were none. \
+        "owner" is who will do it: "You" only when a "You:" line says they will do it, a \
+        person's name or speaker label such as "Speaker 2" when the transcript makes it clear, \
+        and null when unclear.
+        """
+
+    /// The same for project choice, where the system model is held to a list of labels.
+    static let projectChoiceFormat = """
+        Reply with only the number of the project, or the word none. No other text.
+        """
+
     static func condenseInstructions(language: String) -> String {
         """
         You take notes on one part of a meeting transcript. The notes are later combined with \

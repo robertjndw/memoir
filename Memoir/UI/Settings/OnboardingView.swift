@@ -6,14 +6,19 @@ struct OnboardingView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum Step: Int, CaseIterable {
-        case welcome, microphone, systemAudio, calendar, notifications, speech, ready
+    enum Step: Int, CaseIterable {
+        case welcome, microphone, systemAudio, calendar, notifications, speech, languageModel, ready
     }
 
-    @State private var step = Step.welcome
+    @State private var step: Step
     @State private var goingForward = true
     @State private var permissions = Permissions()
     @State private var speech = SpeechModelController()
+
+    /// Previews start further in. The app always starts at the welcome.
+    init(startingAt step: Step = .welcome) {
+        _step = State(initialValue: step)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,6 +38,7 @@ struct OnboardingView: View {
         .animation(.smooth(duration: 0.3), value: permissions.calendarRefused)
         .animation(.smooth(duration: 0.3), value: permissions.notifications)
         .animation(.smooth(duration: 0.3), value: speech.status)
+        .animation(.smooth(duration: 0.3), value: model.settings.intelligenceProvider)
         .sensoryFeedback(.success, trigger: grantedCount)
         .task {
             permissions.bind(calendar: model.services.calendar)
@@ -82,7 +88,7 @@ struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     point("person.2.wave.2.fill", "Records both sides", "Your microphone and the other participants, kept as separate voices.")
                     point("text.quote", "Transcribes and summarizes on this Mac", "Apple's on-device speech and language models do the work.")
-                    point("lock.shield.fill", "Nothing leaves your device", "No accounts, no servers, no uploads.")
+                    point("lock.shield.fill", "Nothing leaves your device", "No accounts and no uploads, unless you bring a language model of your own.")
                 }
             }
 
@@ -174,6 +180,31 @@ struct OnboardingView: View {
                 speechContent
             }
 
+        case .languageModel:
+            StepLayout(
+                hero: {
+                    // The fields of a custom model need the room the symbol takes.
+                    Group {
+                        if model.settings.intelligenceProvider != .custom {
+                            SymbolHero(name: "sparkles")
+                        }
+                    }
+                },
+                title: "Summaries and Chat",
+                message: "Choose what writes your summaries and answers questions. You can change it in Settings at any time."
+            ) {
+                Form {
+                    LanguageModelSection()
+                }
+                .formStyle(.grouped)
+                .scrollDisabled(true)
+                .fixedSize(horizontal: false, vertical: true)
+                // The form brings its own margins, and StepLayout centers text, which a form
+                // with labels on the left and values on the right must not inherit.
+                .padding(.horizontal, -20)
+                .multilineTextAlignment(.leading)
+            }
+
         case .ready:
             StepLayout(
                 symbol: "checkmark.circle.fill",
@@ -181,7 +212,7 @@ struct OnboardingView: View {
                 message: "Memoir lives in the menu bar. Click its icon to start a recording or open your library."
             ) {
                 VStack(alignment: .leading, spacing: 16) {
-                    point("sparkles", "Apple Intelligence", intelligenceLine)
+                    point("sparkles", "Summaries and chat", intelligenceLine)
                     point("person.wave.2.fill", "Tell people they are being recorded", "Laws on recording consent vary, so let participants know.")
                 }
             }
@@ -229,10 +260,15 @@ struct OnboardingView: View {
 
     private var intelligenceLine: String {
         switch model.intelligenceAvailability {
-        case .available: "Available. Summaries and chat run on this Mac."
-        case .appleIntelligenceNotEnabled: "Turned off. Enable it in System Settings to get summaries."
-        case .modelNotReady: "Still preparing. Summaries will work once it finishes."
-        case .deviceNotEligible: "Not supported on this Mac. Recording and transcripts still work."
+        case .available:
+            model.settings.intelligenceProvider == .custom
+                ? "Your own model writes summaries and answers questions."
+                : "Apple Intelligence is available. Summaries and chat run on this Mac."
+        case .appleIntelligenceNotEnabled: "Apple Intelligence is turned off. Enable it in System Settings to get summaries."
+        case .modelNotReady: "Apple Intelligence is still preparing. Summaries will work once it finishes."
+        case .deviceNotEligible: "Apple Intelligence is not supported on this Mac. Recording and transcripts still work, and you can use a model of your own in Settings."
+        case .turnedOff: "Turned off. You can choose a language model in Settings."
+        case .notConfigured: "Your own model is not set up yet. Finish it in Settings."
         }
     }
 
@@ -413,6 +449,18 @@ private struct PageDots: View {
 #Preview("Onboarding") {
     @Previewable @State var model = AppModel.preview()
     OnboardingView()
+        .environment(model)
+}
+
+#Preview("Language model") {
+    @Previewable @State var model = AppModel.preview()
+    OnboardingView(startingAt: .languageModel)
+        .environment(model)
+}
+
+#Preview("Language model, custom") {
+    @Previewable @State var model = AppModel.preview { $0.settings.intelligenceProvider = .custom }
+    OnboardingView(startingAt: .languageModel)
         .environment(model)
 }
 #endif

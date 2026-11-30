@@ -92,58 +92,22 @@ actor AppleChatSession: ChatSessioning {
     }
 
     private func makeSession(compact: Bool, budget: ContextBudget) async throws -> LanguageModelSession {
-        let history = Self.historyText(turns, budget: budget.chatHistory(compact: compact), estimator: budget.estimator)
-        let estimator = budget.estimator
-        switch scope {
-        case .meeting(let id):
-            guard let digest = await index.digest(id) else { throw IntelligenceError.meetingNotFound }
-            let summary = digest.summary
-                .map(Prompts.summaryText)
-                .flatMap { $0.isEmpty ? nil : estimator.truncate($0, toTokens: budget.meetingSummary(compact: compact)) }
-            let header = Prompts.meetingHeader(digest)
-            let lines = await index.lines(of: id)
-            let transcript = TranscriptFormat.render(lines)
-            let withoutTranscript = Prompts.meetingChatInstructions(
-                meeting: header, summary: summary, transcript: nil, history: history, today: .now
-            )
-            if !compact, !lines.isEmpty, budget.canInlineTranscript(
-                transcriptTokens: estimator.tokens(transcript),
-                otherInstructionTokens: estimator.tokens(withoutTranscript)
-            ) {
-                let instructions = Prompts.meetingChatInstructions(
-                    meeting: header, summary: summary, transcript: transcript, history: history, today: .now
-                )
-                return LanguageModelSession(model: model, instructions: instructions)
+        let plan = try await ChatPlan.make(scope: scope, index: index, turns: turns, compact: compact, budget: budget)
+        let tools: [any Tool] = plan.tools.compactMap { tool in
+            switch tool {
+            case .searchTranscript:
+                guard case .meeting(let id) = scope else { return nil }
+                return SearchTranscriptTool(index: index, meetingID: id, budget: plan.toolBudget, estimator: budget.estimator)
+            case .searchMeetings:
+                return SearchMeetingsTool(index: index, budget: plan.toolBudget, estimator: budget.estimator)
+            case .listMeetings:
+                return ListMeetingsTool(index: index, budget: plan.toolBudget, estimator: budget.estimator)
             }
-            let tool = SearchTranscriptTool(
-                index: index, meetingID: id, budget: budget.toolOutput(compact: compact), estimator: estimator
-            )
-            return LanguageModelSession(model: model, tools: [tool], instructions: withoutTranscript)
-
-        case .library, .project:
-            // A project chat is the library chat over the project's meetings only: the index
-            // was built on a `ProjectCorpus`, so the tools below cannot see anything else.
-            let digests = await index.digests()
-            let recent = digests.prefix(compact ? 3 : 8).map { "- " + RetrievalIndex.meetingLine($0) }
-            var project: String?
-            if case .project(let id) = scope {
-                // Every digest here carries the project. With none, the name is simply unknown.
-                project = digests.lazy.compactMap(\.project).first { $0.id == id }?.name ?? ""
-            }
-            let instructions = Prompts.libraryChatInstructions(
-                meetingCount: digests.count,
-                recentMeetings: recent.joined(separator: "\n"),
-                project: project,
-                history: history,
-                today: .now
-            )
-            let toolBudget = budget.toolOutput(compact: compact)
-            let tools: [any Tool] = [
-                SearchMeetingsTool(index: index, budget: toolBudget, estimator: estimator),
-                ListMeetingsTool(index: index, budget: toolBudget, estimator: estimator),
-            ]
-            return LanguageModelSession(model: model, tools: tools, instructions: instructions)
         }
+        if tools.isEmpty {
+            return LanguageModelSession(model: model, instructions: plan.instructions)
+        }
+        return LanguageModelSession(model: model, tools: tools, instructions: plan.instructions)
     }
 
     /// The most recent turns that fit `budget`, oldest first. Long answers are cut, since the

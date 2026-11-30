@@ -417,12 +417,16 @@ private struct IntelligencePane: View {
 
     var body: some View {
         @Bindable var settings = model.settings
+        let provider = settings.intelligenceProvider
         Form {
+            LanguageModelSection()
+
             Section {
                 Toggle(isOn: $settings.autoSummarize) {
                     Text("Summarize meetings automatically")
                     Text("Creates a title, overview, decisions and action items when a recording ends.")
                 }
+                .disabled(provider == .off)
             }
 
             Section {
@@ -431,11 +435,41 @@ private struct IntelligencePane: View {
                     Text("Proposes a project for meetings that are not in one yet, based on recurring events, attendees and topics.")
                 }
             } footer: {
-                Text("Suggestions are made on this Mac. Nothing is filed into a project without you.")
+                if provider == .custom {
+                    Text("Nothing is filed into a project without you. When a meeting could belong to more than one project, the custom model is asked.")
+                } else {
+                    Text("Suggestions are made on this Mac. Nothing is filed into a project without you.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The choice of language model with everything it takes to set one up. A form section, used
+/// by Settings and by the setup assistant.
+struct LanguageModelSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var settings = model.settings
+        let provider = settings.intelligenceProvider
+        Section {
+            Picker(selection: $settings.intelligenceProvider) {
+                Text("Off").tag(IntelligenceProvider.off)
+                Text("Apple Intelligence").tag(IntelligenceProvider.appleIntelligence)
+                Text("Custom").tag(IntelligenceProvider.custom)
+            } label: {
+                Text("Language model")
+                Text("Writes summaries and answers questions about your meetings.")
             }
 
-            Section {
-                LabeledContent("Apple Intelligence") {
+            switch provider {
+            case .off:
+                EmptyView()
+            case .appleIntelligence:
+                LabeledContent("Status") {
                     statusLabel
                 }
                 if model.intelligenceAvailability == .appleIntelligenceNotEnabled {
@@ -443,12 +477,19 @@ private struct IntelligencePane: View {
                         Permissions.openSystemSettings("com.apple.Siri-Settings.extension")
                     }
                 }
-            } footer: {
+            case .custom:
+                CustomModelFields(settings: settings)
+            }
+        } footer: {
+            switch provider {
+            case .off:
+                Text("Memoir does not summarize meetings or answer questions. Recording and transcription work as before.")
+            case .appleIntelligence:
                 Text("Summaries and chat run on this Mac with Apple Intelligence. Your meetings are not sent to a server.")
+            case .custom:
+                Text("Works with any server that speaks the OpenAI chat completions API, such as OpenAI, OpenRouter, Ollama or LM Studio. Transcripts, meeting titles and attendee names are sent to this server to write summaries and answer questions. Recordings stay on this Mac.")
             }
         }
-        .formStyle(.grouped)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var statusLabel: some View {
@@ -461,7 +502,150 @@ private struct IntelligencePane: View {
             Label("Still preparing", systemImage: "clock.fill").foregroundStyle(.secondary)
         case .deviceNotEligible:
             Label("Not supported on this Mac", systemImage: "xmark.circle.fill").foregroundStyle(.secondary)
+        case .turnedOff, .notConfigured:
+            // Neither is a state of Apple Intelligence, which is all this row reports.
+            EmptyView()
         }
+    }
+}
+
+/// Server, key and model of the custom language model, with a way to try them out.
+private struct CustomModelFields: View {
+    @Bindable var settings: AppSettings
+
+    private enum Check: Equatable {
+        case idle
+        case running
+        case passed
+        case failed(String)
+    }
+
+    @State private var check = Check.idle
+    /// What the server says it offers. Empty when it was not asked yet or does not say.
+    @State private var offeredModels: [String] = []
+
+    private var configuration: CustomModelConfiguration { settings.intelligenceConfiguration.custom }
+
+    private static let contextSizes = CustomModelConfiguration.contextSizes
+
+    /// The step closest to the stored size, which may predate the slider or come from a
+    /// defaults write.
+    private var contextIndex: Int {
+        let size = settings.customModelContextSize
+        return Self.contextSizes.indices.min { abs(Self.contextSizes[$0] - size) < abs(Self.contextSizes[$1] - size) } ?? 0
+    }
+
+    private var contextStep: Binding<Double> {
+        Binding(
+            get: { Double(contextIndex) },
+            set: { settings.customModelContextSize = Self.contextSizes[Int($0.rounded())] }
+        )
+    }
+
+    /// The part of the configuration the model list depends on.
+    private var connection: [String] { [settings.customModelURL, settings.customModelAPIKey] }
+
+    var body: some View {
+        TextField("Server URL", text: $settings.customModelURL, prompt: Text(verbatim: "https://api.openai.com/v1"))
+            .textContentType(.URL)
+            .autocorrectionDisabled()
+
+        SecureField("API key", text: $settings.customModelAPIKey, prompt: Text("Optional for local servers"))
+
+        LabeledContent("Model") {
+            HStack(spacing: 6) {
+                TextField("Model", text: $settings.customModelName, prompt: Text("Model name"))
+                    .labelsHidden()
+                    .autocorrectionDisabled()
+                if !offeredModels.isEmpty {
+                    Menu {
+                        ForEach(offeredModels, id: \.self) { name in
+                            Button(name) { settings.customModelName = name }
+                        }
+                    } label: {
+                        Label("Choose a model", systemImage: "chevron.up.chevron.down")
+                            .labelStyle(.iconOnly)
+                    }
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Choose from the models this server offers")
+                }
+            }
+        }
+
+        LabeledContent {
+            HStack(spacing: 10) {
+                Slider(value: contextStep, in: 0...Double(Self.contextSizes.count - 1), step: 1)
+                    .frame(width: 170)
+                    .accessibilityLabel("Context window")
+                    .accessibilityValue(Text("\(Self.contextSizes[contextIndex] / 1000) thousand tokens"))
+                Text(verbatim: "\(Self.contextSizes[contextIndex] / 1000)K")
+                    .monospacedDigit()
+                    .frame(width: 40, alignment: .trailing)
+            }
+        } label: {
+            Text("Context window")
+            Text("Tokens the model takes at once. Longer meetings are summarized in parts.")
+        }
+
+        LabeledContent {
+            Button("Test Connection", action: runCheck)
+                .disabled(!configuration.isComplete || check == .running)
+        } label: {
+            checkLabel
+        }
+        .task(id: connection) { await loadModels() }
+        .onChange(of: configuration) { check = .idle }
+    }
+
+    @ViewBuilder private var checkLabel: some View {
+        switch check {
+        case .idle:
+            if configuration.isComplete {
+                Text("Sends a one-line request to the model.").foregroundStyle(.secondary)
+            } else if !settings.customModelURL.isEmpty, configuration.endpoint == nil {
+                Text("The server URL has to start with http:// or https://.").foregroundStyle(.secondary)
+            } else {
+                Text("Enter the server URL and a model name.").foregroundStyle(.secondary)
+            }
+        case .running:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Asking the model…")
+            }
+        case .passed:
+            Label("The model answered", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed(let reason):
+            Label(reason, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+        }
+    }
+
+    private func runCheck() {
+        let client = ChatCompletionsClient(configuration: configuration)
+        check = .running
+        Task {
+            do {
+                try await client.verify()
+                // The fields may have changed while the model was thinking.
+                guard client.configuration == configuration else { return }
+                check = .passed
+            } catch {
+                guard client.configuration == configuration else { return }
+                check = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Quiet on failure: plenty of servers have no model list, and the name can be typed.
+    private func loadModels() async {
+        offeredModels = []
+        guard configuration.endpoint != nil else { return }
+        // The fields change with every keystroke. Wait until typing has stopped.
+        try? await Task.sleep(for: .milliseconds(700))
+        guard !Task.isCancelled else { return }
+        let models = (try? await ChatCompletionsClient(configuration: configuration).models()) ?? []
+        guard !Task.isCancelled else { return }
+        offeredModels = models
     }
 }
 
@@ -758,6 +942,24 @@ private struct PermissionRow: View {
         .environment(model)
         .frame(width: 560)
         .task { speakers.install(using: model.services.optionalModels) }
+}
+
+#Preview("Intelligence, custom model") {
+    @Previewable @State var model = AppModel.preview {
+        $0.settings.intelligenceProvider = .custom
+        $0.settings.customModelURL = "http://localhost:11434/v1"
+        $0.settings.customModelName = "local-model"
+    }
+    IntelligencePane()
+        .environment(model)
+        .frame(width: 560)
+}
+
+#Preview("Intelligence, off") {
+    @Previewable @State var model = AppModel.preview { $0.settings.intelligenceProvider = .off }
+    IntelligencePane()
+        .environment(model)
+        .frame(width: 560)
 }
 
 #Preview("AI Assistants") {

@@ -23,7 +23,8 @@ extension AppModel {
         let suite = "Memoir.preview"
         let defaults = UserDefaults(suiteName: suite) ?? .standard
         defaults.removePersistentDomain(forName: suite)
-        let settings = AppSettings(defaults: defaults)
+        // Keeps previews out of the keychain.
+        let settings = AppSettings(defaults: defaults, secrets: InMemorySecretStore())
         settings.hasCompletedOnboarding = hasCompletedOnboarding
         let model = AppModel(settings: settings, container: .memoir(inMemory: true), services: services)
         if samples { Meeting.samples(in: model.context) }

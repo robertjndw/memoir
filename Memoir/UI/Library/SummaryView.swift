@@ -123,7 +123,8 @@ struct SummaryPane: View {
             VStack(alignment: .leading, spacing: 24) {
                 if let error {
                     ErrorBanner(message: error, retry: availability == .available && hasTranscript ? summarize : nil)
-                } else if availability != .available, progressLabel == nil {
+                } else if availability != .available, availability != .turnedOff, progressLabel == nil {
+                    // The user turned it off on purpose, so no reminder above every summary.
                     IntelligenceUnavailableView(availability: availability, compact: true)
                 }
                 if let progressLabel {

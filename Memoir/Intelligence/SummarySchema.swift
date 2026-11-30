@@ -34,29 +34,42 @@ nonisolated struct GeneratedActionItem {
 
 nonisolated extension MeetingSummary {
     init(_ generated: GeneratedSummary) {
-        self.init(
-            title: Self.clean(generated.title),
-            overview: Self.clean(generated.overview),
-            keyPoints: Self.cleanList(generated.keyPoints),
-            decisions: Self.cleanList(generated.decisions),
-            actionItems: generated.actionItems.compactMap { item in
-                let task = Self.clean(item.task)
-                guard !task.isEmpty else { return nil }
-                return ActionItem(task: task, owner: Self.cleanOwner(item.owner))
-            }
+        self = .cleaned(
+            title: generated.title,
+            overview: generated.overview,
+            keyPoints: generated.keyPoints,
+            decisions: generated.decisions,
+            actionItems: generated.actionItems.map { ($0.task, $0.owner) }
         )
     }
 
     init(_ partial: GeneratedSummary.PartiallyGenerated) {
-        self.init(
-            title: Self.clean(partial.title ?? ""),
-            overview: Self.clean(partial.overview ?? ""),
-            keyPoints: Self.cleanList(partial.keyPoints ?? []),
-            decisions: Self.cleanList(partial.decisions ?? []),
-            actionItems: (partial.actionItems ?? []).compactMap { item in
-                let task = Self.clean(item.task ?? "")
+        self = .cleaned(
+            title: partial.title ?? "",
+            overview: partial.overview ?? "",
+            keyPoints: partial.keyPoints ?? [],
+            decisions: partial.decisions ?? [],
+            actionItems: (partial.actionItems ?? []).map { ($0.task ?? "", $0.owner ?? nil) }
+        )
+    }
+
+    /// Cleans up what a model wrote. The rules are the same for every model.
+    static func cleaned(
+        title: String,
+        overview: String,
+        keyPoints: [String],
+        decisions: [String],
+        actionItems: [(task: String, owner: String?)]
+    ) -> MeetingSummary {
+        MeetingSummary(
+            title: clean(title),
+            overview: clean(overview),
+            keyPoints: cleanList(keyPoints),
+            decisions: cleanList(decisions),
+            actionItems: actionItems.compactMap { item in
+                let task = clean(item.task)
                 guard !task.isEmpty else { return nil }
-                return ActionItem(task: task, owner: Self.cleanOwner(item.owner ?? nil))
+                return ActionItem(task: task, owner: cleanOwner(item.owner))
             }
         )
     }
