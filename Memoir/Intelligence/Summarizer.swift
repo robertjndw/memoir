@@ -152,13 +152,24 @@ nonisolated struct Summarizer: Sendable {
         let asDocument = asDocument
         let prompt = Prompts.summaryPrompt(material: material, isNotes: isNotes, context: context, asDocument: asDocument)
         let emit = emit
-        return try await Self.withTransientRetry {
+        let template = request.instructions.activeTemplate
+        let summary = try await Self.withTransientRetry {
             try await backend.summarize(
                 instructions: instructions, prompt: prompt, maximumTokens: maximumTokens, asDocument: asDocument
             ) {
-                emit(.partial($0))
+                emit(.partial(Self.withSectionSymbols($0, from: template)))
             }
         }
+        return Self.withSectionSymbols(summary, from: template)
+    }
+
+    /// The model writes plain headings. The symbols of the template's sections go back on
+    /// here, on partial results too, so they are there while the summary streams in.
+    private static func withSectionSymbols(_ summary: MeetingSummary, from template: String?) -> MeetingSummary {
+        guard let template, let document = summary.document else { return summary }
+        var summary = summary
+        summary.document = SectionSymbol.applying(template: template, to: document)
+        return summary
     }
 
     /// Condenses one part into note lines. A part that overflows the context is split in half

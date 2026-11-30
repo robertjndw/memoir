@@ -302,7 +302,7 @@ nonisolated struct MCPTools: Sendable {
             }
             parts.append("## Action items ([x] marks items the user completed)\n\n" + items.joined(separator: "\n"))
         }
-        if let document = summary.document, !document.isEmpty {
+        if let document = summary.plainDocument, !document.isEmpty {
             parts.append(document)
         }
         return parts.isEmpty ? "The summary of this meeting is empty." : parts.joined(separator: "\n\n")

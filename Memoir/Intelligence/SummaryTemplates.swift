@@ -9,12 +9,33 @@ nonisolated struct SummaryTemplate: Sendable, Identifiable, Hashable {
     /// What it is for, in a few words.
     let detail: String
     /// Markdown outline. Headings are kept as written, the lines in parentheses under them
-    /// tell the model what to put there.
+    /// tell the model what to put there, and `:name:` in a heading is its `SectionSymbol`.
     let text: String
 }
 
 nonisolated extension SummaryTemplate {
     static let all: [SummaryTemplate] = [meetingNotes, oneOnOne, standup, customerCall, interview]
+
+    /// The sections every summary has without a template, written as one. It is what the
+    /// editor shows while no template is in effect, and it is never sent to the model: the
+    /// standard sections are generated as structured fields, which is what lets action
+    /// items be ticked off.
+    static let standard = SummaryTemplate(
+        id: "standard",
+        name: String(localized: "Standard"),
+        symbol: "sparkles",
+        detail: String(localized: "Key points, decisions and action items"),
+        text: """
+            ## :list.bullet.circle.fill: Key Points
+            (What was discussed)
+
+            ## :checkmark.seal.fill: Decisions
+            (What was agreed)
+
+            ## :checklist: Action Items
+            (Who does what, as a checklist)
+            """
+    )
 
     static let meetingNotes = SummaryTemplate(
         id: "meetingNotes",
@@ -22,16 +43,16 @@ nonisolated extension SummaryTemplate {
         symbol: "doc.text",
         detail: String(localized: "Topics, decisions and next steps"),
         text: """
-            ## Topics
+            ## :text.alignleft: Topics
             (One short paragraph per topic that was discussed, in order)
 
-            ## Decisions
+            ## :checkmark.seal: Decisions
             (Bullet list of what was agreed)
 
-            ## Next Steps
+            ## :arrow.right.circle: Next Steps
             (Bullet list: who does what, by when)
 
-            ## Open Questions
+            ## :questionmark.circle: Open Questions
             (Bullet list of what was left unresolved)
             """
     )
@@ -42,16 +63,16 @@ nonisolated extension SummaryTemplate {
         symbol: "person.2",
         detail: String(localized: "Updates, feedback and commitments"),
         text: """
-            ## Updates
+            ## :arrow.triangle.2.circlepath: Updates
             (Bullet list of what each person reported)
 
-            ## Feedback
+            ## :bubble.left.and.bubble.right: Feedback
             (Feedback that was given, and to whom)
 
-            ## Blockers
+            ## :exclamationmark.octagon: Blockers
             (Bullet list of what is in the way)
 
-            ## Commitments
+            ## :hand.raised: Commitments
             (Bullet list: who committed to what before the next 1:1)
             """
     )
@@ -62,13 +83,13 @@ nonisolated extension SummaryTemplate {
         symbol: "figure.stand.line.dotted.figure.stand",
         detail: String(localized: "Done, next and blocked, per person"),
         text: """
-            ## Per Person
+            ## :person.2: Per Person
             (For each person: one line for done, one for next, one for blocked)
 
-            ## Blockers
+            ## :exclamationmark.octagon: Blockers
             (Bullet list of blockers and who can help)
 
-            ## Follow-ups
+            ## :arrow.uturn.right: Follow-ups
             (Bullet list of things taken outside the stand-up)
             """
     )
@@ -79,19 +100,19 @@ nonisolated extension SummaryTemplate {
         symbol: "phone.bubble",
         detail: String(localized: "Needs, objections and follow-ups"),
         text: """
-            ## Customer
+            ## :building.2: Customer
             (Who was on the call and what their situation is)
 
-            ## Needs and Pain Points
+            ## :heart.text.square: Needs and Pain Points
             (Bullet list, in the customer's own words where possible)
 
-            ## Objections and Concerns
+            ## :exclamationmark.bubble: Objections and Concerns
             (Bullet list)
 
-            ## Commitments
+            ## :hand.raised: Commitments
             (Bullet list of what each side promised)
 
-            ## Follow-ups
+            ## :arrow.uturn.right: Follow-ups
             (Bullet list: who does what, by when)
             """
     )
@@ -102,19 +123,19 @@ nonisolated extension SummaryTemplate {
         symbol: "person.crop.rectangle",
         detail: String(localized: "Background, strengths and concerns"),
         text: """
-            ## Background
+            ## :person.text.rectangle: Background
             (The candidate's experience as they described it)
 
-            ## Strengths
+            ## :hand.thumbsup: Strengths
             (Bullet list, each with the example that showed it)
 
-            ## Concerns
+            ## :exclamationmark.triangle: Concerns
             (Bullet list, each with the example that raised it)
 
-            ## Candidate's Questions
+            ## :questionmark.bubble: Candidate's Questions
             (Bullet list of what the candidate asked)
 
-            ## Next Steps
+            ## :arrow.right.circle: Next Steps
             (What was agreed about the process)
             """
     )

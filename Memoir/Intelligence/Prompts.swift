@@ -91,7 +91,7 @@ nonisolated enum Prompts {
     private static func formatSection(_ template: String) -> String {
         """
         The user's format starts on the next line and runs to the end of these instructions.
-        \(fenceSafe(template))
+        \(fenceSafe(SectionSymbol.stripping(template)))
         """
     }
 
@@ -441,7 +441,7 @@ nonisolated enum Prompts {
             }
             lines.append("Action items: " + items.joined(separator: "; "))
         }
-        if let document = summary.document, !document.isEmpty { lines.append(document) }
+        if let document = summary.plainDocument, !document.isEmpty { lines.append(document) }
         return lines.joined(separator: "\n")
     }
 

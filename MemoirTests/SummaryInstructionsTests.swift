@@ -686,3 +686,106 @@ private nonisolated final class CapturingIntelligence: Intelligence {
         #expect(!MeetingGrouping.matches(meeting, query: "swings Owners"))
     }
 }
+
+// MARK: - Section symbols
+
+@Suite struct SectionSymbolTests {
+    @Test func aTagIsASymbolNameWithAnOptionalColour() {
+        let plain = SectionSymbol.split(":checkmark.seal: Decisions")
+        #expect(plain.symbol == SectionSymbol(name: "checkmark.seal"))
+        #expect(plain.title == "Decisions")
+
+        let coloured = SectionSymbol.split(":exclamationmark.triangle orange: Risks")
+        #expect(coloured.symbol == SectionSymbol(name: "exclamationmark.triangle", color: .orange))
+        #expect(coloured.title == "Risks")
+    }
+
+    @Test func anythingElseIsLeftAsText() {
+        #expect(SectionSymbol.split("Decisions").symbol == nil)
+        #expect(SectionSymbol.split("Note: follow up").symbol == nil)
+        #expect(SectionSymbol.split(":Flag: Milestones").symbol == nil)
+        // A colour that does not exist is a typo the user should get to see.
+        #expect(SectionSymbol.split(":flag grean: Milestones").title == ":flag grean: Milestones")
+    }
+
+    @Test func theTagRoundTrips() {
+        for symbol in [SectionSymbol(name: "flag"), SectionSymbol(name: "person.2", color: .teal)] {
+            #expect(SectionSymbol.split("\(symbol.tag) Title").symbol == symbol)
+        }
+    }
+
+    @Test func strippingOnlyTouchesHeadings() {
+        let text = "## :flag red: Milestones\n- :flag: stays in a list\n### :calendar: Dates ##\nPlain"
+        #expect(SectionSymbol.stripping(text) == "## Milestones\n- :flag: stays in a list\n### Dates\nPlain")
+        #expect(SectionSymbol.stripping("## Topics\n- One") == "## Topics\n- One")
+    }
+
+    @Test func theModelNeverSeesTheTags() {
+        let custom = SummaryInstructions(usesTemplate: true, template: "## :flag red: Milestones\n(What was reached)")
+        let instructions = Prompts.summaryInstructions(language: "English", custom: custom)
+        #expect(instructions.contains("## Milestones\n(What was reached)"))
+        #expect(!instructions.contains(":flag"))
+    }
+
+    @Test func writtenHeadingsGetTheSymbolsOfTheTemplate() {
+        let template = "## :checkmark.seal green: Decisions\n(What was agreed)\n\n## Notes\n\n## :flag: Next Steps"
+        let document = "## Decisions\n- Ship it\n\n## Notes\nNone.\n\n## next steps:\n- Maya writes the plan"
+        #expect(SectionSymbol.applying(template: template, to: document) == """
+            ## :checkmark.seal green: Decisions
+            - Ship it
+
+            ## Notes
+            None.
+
+            ## :flag: next steps:
+            - Maya writes the plan
+            """)
+    }
+
+    @Test func aRewordedHeadingGoesWithoutAndAppliedOnesAreNotDoubled() {
+        let template = "## :flag: Next Steps"
+        #expect(SectionSymbol.applying(template: template, to: "## What Comes Next") == "## What Comes Next")
+        let once = SectionSymbol.applying(template: template, to: "## Next Steps")
+        #expect(SectionSymbol.applying(template: template, to: once) == once)
+    }
+
+    @Test func copiesAndExportsLeaveTheTagsOut() {
+        let summary = MeetingSummary(overview: "Fine.", document: "## :flag red: Milestones\n- Beta is out")
+        #expect(summary.plainDocument == "## Milestones\n- Beta is out")
+        #expect(summary.markdown == "Fine.\n\n## Milestones\n- Beta is out")
+    }
+
+    @Test func theMenuChangesTheHeadingTheCursorIsIn() {
+        let text = "## Topics\n(One paragraph)\n\n## :flag red: Milestones"
+        let inTopics = text.index(text.startIndex, offsetBy: 4)
+        let named = SectionSymbol.applying(.name("lightbulb"), at: inTopics, in: text)
+        #expect(named.text == "## :lightbulb: Topics\n(One paragraph)\n\n## :flag red: Milestones")
+        #expect(named.cursor == "## :lightbulb: Topics".count)
+
+        // A new symbol keeps the colour, and a colour keeps the symbol.
+        #expect(SectionSymbol.applying(.name("calendar"), at: text.endIndex, in: text).text.hasSuffix("## :calendar red: Milestones"))
+        #expect(SectionSymbol.applying(.color(.blue), at: text.endIndex, in: text).text.hasSuffix("## :flag blue: Milestones"))
+        #expect(SectionSymbol.applying(.color(nil), at: text.endIndex, in: text).text.hasSuffix("## :flag: Milestones"))
+        // A colour needs something to colour.
+        #expect(SectionSymbol.applying(.color(.green), at: inTopics, in: text).text.hasPrefix("## :circle.fill green: Topics\n"))
+    }
+
+    @Test func outsideAHeadingASymbolGoesInAtTheCursorAndAColourDoesNothing() {
+        let text = "## Topics\n(One paragraph)"
+        let inHint = text.index(text.startIndex, offsetBy: 10)
+        #expect(SectionSymbol.applying(.name("flag"), at: inHint, in: text).text == "## Topics\n:flag: (One paragraph)")
+        #expect(SectionSymbol.applying(.color(.red), at: inHint, in: text).text == text)
+    }
+
+    @Test func everyStarterTemplateUsesSymbolsThatParse() {
+        for template in SummaryTemplate.all + [.standard] {
+            let headings = SummaryDocument.blocks(in: template.text).compactMap { block -> String? in
+                if case .heading(_, let text) = block { text } else { nil }
+            }
+            #expect(!headings.isEmpty)
+            for heading in headings {
+                #expect(SectionSymbol.split(heading).symbol != nil, "\(template.id): \(heading)")
+            }
+        }
+    }
+}

@@ -26,19 +26,30 @@ struct SummaryInstructionsEditor: View {
     /// Always true for all meetings, which have nothing to follow.
     @State private var hasOwn: Bool
     @State private var pendingTemplate: SummaryTemplate?
+    @State private var pane: TemplatePane
+    @State private var templateSelection: TextSelection?
     @FocusState private var focus: Field?
+
+    /// Write and Preview, as on a Markdown field on GitHub.
+    private enum TemplatePane: Hashable {
+        case write
+        case preview
+    }
 
     private enum Field: Hashable {
         case template
         case guidance
     }
 
+    /// `showingPreview` is for Xcode previews. The sheet always opens on the template.
     init(
         scope: Scope,
         current: SummaryInstructions?,
         general: SummaryInstructions = SummaryInstructions(),
+        showingPreview: Bool = false,
         save: @escaping (SummaryInstructions?) -> Void
     ) {
+        _pane = State(initialValue: showingPreview ? .preview : .write)
         self.scope = scope
         self.current = current
         self.general = general
@@ -73,7 +84,6 @@ struct SummaryInstructionsEditor: View {
                 guidanceSection
             }
             .formStyle(.grouped)
-            .animation(animation, value: draft.usesTemplate)
             .animation(animation, value: hasOwn)
             // A safe area bar, so a long template scrolls under the buttons.
             .safeAreaBar(edge: .bottom, spacing: 0) { footer }
@@ -94,53 +104,69 @@ struct SummaryInstructionsEditor: View {
 
     // MARK: - Format
 
+    /// The template as the editor shows it. With none in effect that is the standard
+    /// sections written as a template, so there is always something to start from.
+    private var shownTemplate: String {
+        draft.usesTemplate ? draft.template : SummaryTemplate.standard.text
+    }
+
+    /// Whether summaries get the standard sections. An empty template counts, since nothing
+    /// is sent to the model then.
+    private var isStandard: Bool {
+        draft.activeTemplate == nil || draft.activeTemplate == SummaryTemplate.standard.text
+    }
+
     private var formatSection: some View {
         Section {
-            Picker(selection: usesTemplate) {
-                Text("Standard").tag(false)
-                Text("Custom Template").tag(true)
+            Picker(selection: $pane.animation(animation)) {
+                Text("Template").tag(TemplatePane.write)
+                Text("Preview").tag(TemplatePane.preview)
             } label: {
                 Text("Format")
-                Text("The sections every summary is written in.")
+                Text(isStandard ? "The standard sections." : "Your own sections.")
             }
             .pickerStyle(.segmented)
 
-            if draft.usesTemplate {
+            switch pane {
+            case .write:
                 InstructionsTextEditor(
-                    text: text(\.template),
+                    text: templateText,
                     label: "Template",
-                    placeholder: "## Topics\n(One short paragraph per topic)\n\n## Next Steps\n(Who does what, by when)",
-                    minHeight: 168
+                    placeholder: "## :text.alignleft: Topics\n(One short paragraph per topic)\n\n## :arrow.right.circle: Next Steps\n(Who does what, by when)",
+                    minHeight: 220,
+                    selection: $templateSelection
                 )
                 .focused($focus, equals: .template)
                 .transition(.opacity)
-
-                LabeledContent {
-                    TemplateMenu(choose: choose)
-                } label: {
-                    Text("Use Markdown headings for the sections. A line in parentheses tells Memoir what to write there.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .transition(.opacity)
-            } else {
-                StandardSectionsPreview()
+            case .preview:
+                TemplatePreview(markdown: draft.activeTemplate ?? SummaryTemplate.standard.text)
                     .transition(.opacity)
             }
+
+            HStack(spacing: 8) {
+                SymbolMenu(change: change)
+                TemplateMenu(choose: choose)
+                Spacer(minLength: 0)
+            }
+        } footer: {
+            Text("A heading starts a section, and a line in parentheses says what to write there. For an icon, put a symbol name between colons before the title, with a color if you like: `## :flag red: Milestones`")
         }
     }
 
-    private var usesTemplate: Binding<Bool> {
+    /// Compared as typed, not trimmed: a blank line added below the standard sections would
+    /// otherwise count as no change and be taken away again while typing. `done` tidies up.
+    private var templateText: Binding<String> {
         Binding(
-            get: { draft.usesTemplate },
-            set: { uses in
-                edit { $0.usesTemplate = uses }
-                guard uses else { return }
-                Task {
-                    // The editor is not in the window until the next pass, and focus set
-                    // before that is lost.
-                    await Task.yield()
-                    focus = .template
+            get: { shownTemplate },
+            set: { new in
+                let text = String(new.prefix(SummaryInstructions.maximumLength))
+                edit {
+                    if text == SummaryTemplate.standard.text {
+                        $0.usesTemplate = false
+                    } else {
+                        $0.usesTemplate = true
+                        $0.template = text
+                    }
                 }
             }
         )
@@ -149,8 +175,9 @@ struct SummaryInstructionsEditor: View {
     /// Asks first when the template holds something the user typed. One of the starters can
     /// be swapped freely, since nothing of theirs is lost.
     private func choose(_ template: SummaryTemplate) {
-        let typed = draft.template.trimmingCharacters(in: .whitespacesAndNewlines)
-        if typed.isEmpty || SummaryTemplate.all.contains(where: { $0.text == draft.template }) {
+        let typed = shownTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let starters = SummaryTemplate.all + [.standard]
+        if typed.isEmpty || starters.contains(where: { $0.text == typed }) {
             apply(template)
         } else {
             pendingTemplate = template
@@ -158,12 +185,25 @@ struct SummaryInstructionsEditor: View {
     }
 
     private func apply(_ template: SummaryTemplate) {
+        // The selection belongs to the text that is about to go.
+        templateSelection = nil
         withAnimation(animation) {
-            edit {
-                $0.template = template.text
-                $0.usesTemplate = true
-            }
+            templateText.wrappedValue = template.text
         }
+    }
+
+    /// Works on the heading the cursor is in. See `SectionSymbol.applying(_:at:in:)`.
+    private func change(_ change: SectionSymbol.Change) {
+        let text = shownTemplate
+        var cursor = text.endIndex
+        if case .selection(let range) = templateSelection?.indices, range.upperBound <= text.endIndex {
+            cursor = range.lowerBound
+        }
+        let (edited, offset) = SectionSymbol.applying(change, at: cursor, in: text)
+        templateText.wrappedValue = edited
+        let shown = shownTemplate
+        templateSelection = TextSelection(insertionPoint: shown.index(shown.startIndex, offsetBy: min(offset, shown.count)))
+        pane = .write
         focus = .template
     }
 
@@ -229,7 +269,11 @@ struct SummaryInstructionsEditor: View {
     }
 
     private func done() {
-        save(hasOwn ? draft : nil)
+        var instructions = draft
+        // Standard sections that were only retyped are still the standard ones, and those
+        // are generated as fields, not from a template.
+        if isStandard { instructions.usesTemplate = false }
+        save(hasOwn ? instructions : nil)
         dismiss()
     }
 
@@ -345,65 +389,125 @@ private struct ProjectInstructionsStatus: View {
     }
 }
 
-// MARK: - Standard sections
+// MARK: - Preview
 
-/// What a summary holds without a template, with the same symbols the summary uses, so the
-/// default shows what you get.
-private struct StandardSectionsPreview: View {
+/// The template drawn the way a summary written from it looks. The overview is not part of
+/// a template but every summary opens with it, so it is shown for orientation.
+private struct TemplatePreview: View {
+    let markdown: String
+
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 12) {
-            GridRow {
-                item("Overview", detail: "What the meeting was about", symbol: "sparkles", style: AnyShapeStyle(IntelligencePalette.linear))
-                item("Key Points", detail: "What was discussed", symbol: "list.bullet.circle.fill", style: AnyShapeStyle(.blue))
-            }
-            GridRow {
-                item("Decisions", detail: "What was agreed", symbol: "checkmark.seal.fill", style: AnyShapeStyle(.green))
-                item("Action Items", detail: "Who does what", symbol: "checklist", style: AnyShapeStyle(.orange))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Standard sections")
-    }
-
-    private func item(_ title: LocalizedStringKey, detail: LocalizedStringKey, symbol: String, style: AnyShapeStyle) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol)
-                .foregroundStyle(style)
-                .frame(width: 18)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                Text(detail)
-                    .font(.callout)
+        // Its own scroll view at a fixed height, so the sheet does not change size between
+        // the two tabs however long the template is.
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label {
+                        Text("Summary")
+                    } icon: {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(IntelligencePalette.linear)
+                    }
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    Text("What the meeting was about, in a sentence or two")
+                        .foregroundStyle(.secondary)
+                }
+                SummaryDocumentView(markdown: markdown, isTemplate: true)
             }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.vertical, 4)
         }
-        .gridColumnAlignment(.leading)
+        .frame(height: 220)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Template preview")
     }
 }
 
 // MARK: - Templates
+
+/// A short list of symbols that suit meeting sections, so an icon does not take knowing
+/// SF Symbols names. Any other name can still be typed.
+private struct SymbolMenu: View {
+    let change: (SectionSymbol.Change) -> Void
+
+    private static let symbols: [(name: String, title: LocalizedStringKey)] = [
+        ("text.alignleft", "Topics"),
+        ("list.bullet", "List"),
+        ("checkmark.seal", "Decisions"),
+        ("checklist", "Tasks"),
+        ("arrow.right.circle", "Next Steps"),
+        ("questionmark.circle", "Questions"),
+        ("exclamationmark.triangle", "Risks"),
+        ("exclamationmark.octagon", "Blockers"),
+        ("lightbulb", "Ideas"),
+        ("person.2", "People"),
+        ("calendar", "Dates"),
+        ("chart.bar", "Numbers"),
+        ("flag", "Milestones"),
+        ("bubble.left.and.bubble.right", "Feedback"),
+    ]
+
+    var body: some View {
+        Menu {
+            ForEach(Self.symbols, id: \.name) { symbol in
+                Button {
+                    change(.name(symbol.name))
+                } label: {
+                    Label(symbol.title, systemImage: symbol.name)
+                }
+            }
+            Divider()
+            Menu("Color") {
+                Button("Gray") { change(.color(nil)) }
+                Divider()
+                ForEach(ProjectColor.allCases, id: \.self) { color in
+                    Button {
+                        change(.color(color))
+                    } label: {
+                        Label {
+                            Text(color.name)
+                        } icon: {
+                            Image(systemName: "circle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(color.color)
+                        }
+                    }
+                }
+            }
+        } label: {
+            Text("Section Icon")
+        }
+        .fixedSize()
+        .help("Give the section the cursor is in an icon and a color")
+    }
+}
 
 private struct TemplateMenu: View {
     let choose: (SummaryTemplate) -> Void
 
     var body: some View {
         Menu("Start from Template") {
+            templateButton(.standard)
+            Divider()
             ForEach(SummaryTemplate.all) { template in
-                Button {
-                    choose(template)
-                } label: {
-                    Label {
-                        Text(template.name)
-                        Text(template.detail)
-                    } icon: {
-                        Image(systemName: template.symbol)
-                    }
-                }
+                templateButton(template)
             }
         }
         .fixedSize()
+    }
+
+    private func templateButton(_ template: SummaryTemplate) -> some View {
+        Button {
+            choose(template)
+        } label: {
+            Label {
+                Text(template.name)
+                Text(template.detail)
+            } icon: {
+                Image(systemName: template.symbol)
+            }
+        }
     }
 }
 
@@ -416,6 +520,8 @@ private struct InstructionsTextEditor: View {
     let label: LocalizedStringKey
     let placeholder: LocalizedStringKey
     let minHeight: CGFloat
+    /// Only the template needs to know where the cursor is.
+    var selection: Binding<TextSelection?>?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
@@ -425,9 +531,17 @@ private struct InstructionsTextEditor: View {
 
     private var remaining: Int { SummaryInstructions.maximumLength - text.count }
 
+    @ViewBuilder private var editor: some View {
+        if let selection {
+            TextEditor(text: $text, selection: selection)
+        } else {
+            TextEditor(text: $text)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            TextEditor(text: $text)
+            editor
                 .textEditorStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .font(.body)
@@ -484,6 +598,29 @@ private struct InstructionsTextEditor: View {
             usesTemplate: true,
             template: SummaryTemplate.meetingNotes.text
         )
+    ) { _ in }
+}
+
+#Preview("Template preview, colors") {
+    SummaryInstructionsEditor(
+        scope: .allMeetings,
+        current: SummaryInstructions(
+            usesTemplate: true,
+            template: """
+                ## :text.alignleft: Topics
+                (One short paragraph per topic)
+
+                ## :checkmark.seal green: Decisions
+                (Bullet list of what was agreed)
+
+                ## :exclamationmark.triangle orange: Risks
+                (Bullet list, with who raised each one)
+
+                ## :no.such.symbol: Typo
+                (An unknown symbol name is pointed out)
+                """
+        ),
+        showingPreview: true
     ) { _ in }
 }
 

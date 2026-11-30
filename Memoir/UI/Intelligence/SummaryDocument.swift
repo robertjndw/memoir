@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The Markdown of a summary in the user's own format, read into the few kinds of block the
@@ -79,6 +80,9 @@ private nonisolated extension SummaryDocument.Block {
 /// weight and the same list markers.
 struct SummaryDocumentView: View {
     let markdown: String
+    /// Draws a template rather than a written summary: the lines in parentheses become
+    /// placeholders, and a symbol name that does not exist is pointed out instead of skipped.
+    var isTemplate = false
 
     var body: some View {
         let blocks = SummaryDocument.blocks(in: markdown)
@@ -95,14 +99,26 @@ struct SummaryDocumentView: View {
     @ViewBuilder private func view(for block: SummaryDocument.Block, isFirst: Bool) -> some View {
         switch block {
         case .heading(let level, let text):
-            Text(SummaryDocument.inline(text))
-                .font(level <= 2 ? .title3.weight(.semibold) : .headline)
-                .padding(.top, isFirst ? 0 : (level <= 2 ? 18 : 8))
-                .padding(.bottom, 2)
-                .accessibilityAddTraits(.isHeader)
+            let (symbol, title) = SectionSymbol.split(text)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let symbol {
+                    sectionSymbol(symbol)
+                }
+                Text(SummaryDocument.inline(title))
+            }
+            .font(level <= 2 ? .title3.weight(.semibold) : .headline)
+            .padding(.top, isFirst ? 0 : (level <= 2 ? 18 : 8))
+            .padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
         case .paragraph(let text):
-            Text(SummaryDocument.inline(text))
-                .lineSpacing(2)
+            if isTemplate, let hint = text.wholeMatch(of: /\((.*)\)/) {
+                Text(SummaryDocument.inline(String(hint.1)))
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+            } else {
+                Text(SummaryDocument.inline(text))
+                    .lineSpacing(2)
+            }
         case .bullet(let text, let depth):
             row(depth: depth, text: text) {
                 Image(systemName: "circle.fill")
@@ -124,6 +140,21 @@ struct SummaryDocumentView: View {
         }
     }
 
+    /// Gray like the symbols of the standard sections unless the template gives it a colour,
+    /// so colour in a summary is always something the user chose.
+    @ViewBuilder private func sectionSymbol(_ symbol: SectionSymbol) -> some View {
+        if NSImage(systemSymbolName: symbol.name, accessibilityDescription: nil) != nil {
+            Image(systemName: symbol.name)
+                .foregroundStyle(symbol.color.map { AnyShapeStyle(ProjectGlyphStyle(color: $0)) } ?? AnyShapeStyle(.secondary))
+                .accessibilityHidden(true)
+        } else if isTemplate {
+            Image(systemName: "questionmark.square.dashed")
+                .foregroundStyle(.orange)
+                .help("There is no symbol named \(symbol.name)")
+                .accessibilityLabel("Unknown symbol \(symbol.name)")
+        }
+    }
+
     private func row(depth: Int, text: String, @ViewBuilder marker: () -> some View) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             marker()
@@ -141,18 +172,18 @@ extension MeetingSummary {
         title: "Q3 planning",
         overview: "The team reviewed Q3 priorities and agreed to ship the new onboarding flow before the end of the quarter, deferring the analytics rework.",
         document: """
-            ## Topics
+            ## :text.alignleft: Topics
             Onboarding drop-off is the largest conversion problem, so the new flow moves ahead of everything else. The analytics rework needs a dedicated owner before it can start.
 
-            ## Decisions
+            ## :checkmark.seal green: Decisions
             - Ship onboarding in **September**.
             - Defer analytics to Q4.
 
-            ## Next Steps
+            ## :arrow.right.circle: Next Steps
             1. Maya drafts the onboarding rollout plan by Friday.
             2. Someone has to find an owner for the analytics rework.
 
-            ## Open Questions
+            ## :questionmark.circle orange: Open Questions
             - Who owns analytics once it starts?
             """
     )

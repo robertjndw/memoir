@@ -207,7 +207,7 @@ extension MeetingSummary {
             }
             blocks.append("## Action Items\n" + lines.joined(separator: "\n"))
         }
-        if let document, !document.isEmpty { blocks.append(document) }
+        if let document = plainDocument, !document.isEmpty { blocks.append(document) }
         return blocks.joined(separator: "\n\n")
     }
 
