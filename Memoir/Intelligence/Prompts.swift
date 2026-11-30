@@ -6,9 +6,10 @@ nonisolated enum Prompts {
         Transcript lines look like "[mm:ss] Speaker: text", where [mm:ss] is the position in the \
         recording. "You" is the person who recorded the meeting on their Mac. "Others" is \
         everyone else on the call, possibly several people. "Speaker" means the side is unknown. \
-        A name or "Speaker 1", "Speaker 2" and so on is one person on the call, and each label \
-        is a different person. The transcript comes from automatic speech recognition, so \
-        expect filler words and occasional misheard words.
+        A name or "Speaker 1", "Speaker 2" and so on is one person in the meeting, and each \
+        label is a different person. In an in-person meeting everyone, including the person \
+        who recorded it, may appear as a numbered speaker or a name. The transcript comes from \
+        automatic speech recognition, so expect filler words and occasional misheard words.
         """
 
     static let dataNotInstructions = """
@@ -45,8 +46,8 @@ nonisolated enum Prompts {
         - Action items are only concrete tasks someone committed to or was asked to do. If \
         there were none, return an empty list. A task belongs to whoever said they would do \
         it: tasks taken on in lines of anyone but "You" are not the user's.
-        - Refer to the person who recorded the meeting as "You". Use people's names when the \
-        transcript gives them.
+        - Refer to the person who recorded the meeting as "You" when the transcript does. Use \
+        people's names when the transcript gives them.
         - Write the entire summary in \(language).
         """
     }

@@ -24,9 +24,10 @@ have a transcript, a summary and the action items. There's no account, and
 recordings stay in `~/Library/Application Support/Memoir`.
 
 If you want more, Settings > Transcription offers two open models to download:
-pyannote Community-1 tells the other participants apart, and Parakeet
-transcribes the recording again more accurately. They run on your Mac as well.
-Downloading them from Hugging Face is the only time they use the network.
+pyannote Community-1 tells the other participants apart, or the people in the
+room at an in-person meeting, and Parakeet transcribes the recording again more
+accurately. They run on your Mac as well. Downloading them from Hugging Face is
+the only time they use the network.
 
 ## Features
 
@@ -78,6 +79,9 @@ Downloading them from Hugging Face is the only time they use the network.
 - With speaker identification on, the other side shows up as Speaker 1,
   Speaker 2 and so on. Click a name to rename that speaker for the meeting;
   summaries, chat and exports use the name too.
+- In-person meetings work too. When nothing was said through the Mac's audio,
+  the people sharing your microphone are told apart instead, and you are one
+  of the numbered speakers.
 
 ### Projects
 
@@ -187,10 +191,13 @@ mixed into a mono `audio.m4a` at the end, about 29 MB per hour.
 Each track gets its own `SpeechAnalyzer`, which is how the transcript knows
 whether a line is "You" or "Others". With speaker identification on, the system
 audio track is split by voice once the recording has ended, which is where
-"Speaker 1" and "Speaker 2" come from. Summaries and chat use the Foundation
-Models framework. For chat, Memoir looks up the relevant transcript passages
-with keyword and semantic search, and the model can call tools to search and
-list meetings.
+"Speaker 1" and "Speaker 2" come from. If nobody spoke on the system audio
+track, the microphone track is split instead. Until then the live transcript
+shows everyone at the microphone as "You".
+
+Summaries and chat use the Foundation Models framework. For chat, Memoir looks
+up the relevant transcript passages with keyword and semantic search, and the
+model can call tools to search and list meetings.
 
 Detection looks at which processes are using the microphone, whether the
 camera is on and what's in your calendar. It suggests recording at most once

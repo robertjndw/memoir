@@ -262,6 +262,14 @@ extension Meeting {
         planning.speakerNames = [1: "Maya Chen"]
         add(identifiedLines, to: planning, in: context)
 
+        let workshop = Meeting(title: "Roadmap Workshop", hasCustomTitle: true, startDate: now.addingTimeInterval(-74 * 3600))
+        workshop.status = .ready
+        workshop.duration = 51 * 60
+        workshop.hasAudio = true
+        workshop.attendees = ["Maya Chen", "Jonas Weber"]
+        workshop.speakerNames = [2: "Maya Chen"]
+        add(inPersonLines, to: workshop, in: context)
+
         let onboarding = Project(name: "Onboarding Redesign", color: .purple, symbol: "rectangle.on.rectangle")
         let finance = Project(name: "Finance", color: .green, symbol: "chart.bar")
         context.insert(onboarding)
@@ -273,8 +281,17 @@ extension Meeting {
         voiceNote.suggestedProjectID = onboarding.id
         voiceNote.suggestionReasonRaw = ProjectSuggestionReason.topic.rawValue
 
-        return [review, call, voiceNote, planning]
+        return [review, call, voiceNote, planning, workshop]
     }
+
+    /// A meeting around one microphone, where everyone is a numbered voice and nobody is "You".
+    static let inPersonLines: [TranscriptLine] = [
+        TranscriptLine(speaker: .unknown, start: 2, end: 8, text: "Shall we start with what slipped last quarter?", voice: 1),
+        TranscriptLine(speaker: .unknown, start: 9, end: 16, text: "The importer did. We underestimated the migration work.", voice: 2),
+        TranscriptLine(speaker: .unknown, start: 17, end: 22, text: "And nobody owned the rollout plan.", voice: 2),
+        TranscriptLine(speaker: .unknown, start: 23, end: 29, text: "I can take that this time, if we cut the scope a little.", voice: 3),
+        TranscriptLine(speaker: .unknown, start: 30, end: 35, text: "Fine by me. Let's write down what we drop.", voice: 1),
+    ]
 
     /// A call whose other side was split into three voices.
     static let identifiedLines: [TranscriptLine] = [

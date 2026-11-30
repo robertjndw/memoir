@@ -109,7 +109,7 @@ struct TranscriptLineRow: View {
             .buttonStyle(.plain)
             .onHover { isNameHovered = $0 }
             .animation(.easeOut(duration: 0.12), value: isNameHovered)
-            .help("Rename Speaker")
+            .help(line.speaker == .me ? "Change Speaker" : "Rename Speaker")
             .accessibilityLabel(line.label)
             .accessibilityHint("Renames this speaker throughout the meeting")
             .popover(isPresented: $isRenaming, arrowEdge: .bottom) { renamePopover }
@@ -172,7 +172,7 @@ struct TranscriptLineRow: View {
             Divider()
         }
         if renamableVoice != nil {
-            Button("Rename Speaker…", systemImage: "person.crop.circle") {
+            Button(line.speaker == .me ? "Change Speaker…" : "Rename Speaker…", systemImage: "person.crop.circle") {
                 isRenaming = true
             }
             Divider()
@@ -188,7 +188,7 @@ struct TranscriptLineRow: View {
     @ViewBuilder
     private var renameAction: some View {
         if renamableVoice != nil {
-            Button("Rename Speaker") { isRenaming = true }
+            Button(line.speaker == .me ? "Change Speaker" : "Rename Speaker") { isRenaming = true }
         }
     }
 

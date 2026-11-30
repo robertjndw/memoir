@@ -280,6 +280,31 @@ private nonisolated final class RecordingEnhancer: TranscriptEnhancing {
         #expect(meeting.speakerNamesData == nil)
     }
 
+    @Test func pickingYourselfOutOfTheVoicesCanBeTakenBack() async throws {
+        let harness = makeHarness(installed: [.speakerIdentification]) { $0.identifySpeakers = true }
+        let model = harness.model
+        let meeting = try await record(with: model)
+        defer { cleanUp(meeting) }
+        try await waitUntil { meeting.sortedLines.count == 2 && model.enhancing[meeting.id] == nil }
+        // What a meeting around one microphone produces: numbered voices on neither side.
+        for segment in meeting.segments {
+            segment.speakerRaw = Speaker.unknown.rawValue
+        }
+        model.renameSpeaker(2, to: "Dana", in: meeting)
+        #expect(model.canPickUser(in: meeting))
+
+        model.setUser(true, voice: 2, in: meeting)
+        #expect(meeting.sortedLines.map(\.label) == ["Speaker 1", "You"])
+        #expect(meeting.sortedLines.map(\.speaker) == [.unknown, .me])
+        // Only one voice can be the user.
+        #expect(!model.canPickUser(in: meeting))
+        model.setUser(true, voice: 1, in: meeting)
+        #expect(meeting.sortedLines.map(\.label) == ["Speaker 1", "You"])
+
+        model.setUser(false, voice: 2, in: meeting)
+        #expect(meeting.sortedLines.map(\.label) == ["Speaker 1", "Dana"])
+    }
+
     @Test func identifyingAgainUsesTheMixAndForgetsTheOldNames() async throws {
         let harness = makeHarness(installed: [.speakerIdentification]) { $0.identifySpeakers = true }
         let (model, enhancer) = (harness.model, harness.enhancer)

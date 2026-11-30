@@ -9,11 +9,12 @@ import Synchronization
 // MARK: - Shared values
 
 nonisolated enum Speaker: String, Sendable, Codable, CaseIterable {
-    /// Microphone stream.
+    /// The user: the microphone stream, unless several people turned out to share it.
     case me
     /// System audio stream.
     case others
-    /// Transcribed from a mixed file, where the two sides can no longer be told apart.
+    /// Someone who cannot be placed on either side: speech from a mixed file where the two
+    /// sides can no longer be told apart, or one of several people around a shared microphone.
     case unknown
 
     var label: String {
@@ -32,14 +33,16 @@ nonisolated struct TranscriptLine: Sendable, Identifiable, Hashable {
     var start: TimeInterval
     var end: TimeInterval
     var text: String
-    /// Which person this is, numbered from 1 in the order they first speak. Nil for the user's
-    /// own lines and for transcripts whose speakers were never identified.
+    /// Which person this is, numbered from 1 in the order they first speak, across `.others`
+    /// and `.unknown` alike. Nil when speakers were never identified, and for the user's own
+    /// lines. A voice the user picked as their own keeps its number so that can be undone.
     var voice: Int?
     /// The name the user gave this voice. Not stored per line: the store fills it in on read.
     var name: String?
 
     /// What to call the speaker of this line anywhere it is shown or handed to a model.
     var label: String {
+        if speaker == .me { return speaker.label }
         if let name, !name.isEmpty { return name }
         if let voice { return "Speaker \(voice)" }
         return speaker.label
@@ -247,7 +250,8 @@ nonisolated protocol SpeechModelManaging: Sendable {
 /// Models Memoir does not need to work, which the user can download to get more out of a
 /// recording. They are third-party and run on this Mac like everything else.
 nonisolated enum OptionalModel: String, Sendable, CaseIterable, Identifiable {
-    /// Tells the people on the other side of a call apart (speaker diarization).
+    /// Tells the people on the other side of a call, or around one microphone, apart (speaker
+    /// diarization).
     case speakerIdentification
     /// A second, more accurate transcription pass after the recording.
     case enhancedTranscription
@@ -267,8 +271,9 @@ nonisolated protocol OptionalModelManaging: Sendable {
 
 nonisolated struct EnhancementRequest: Sendable {
     nonisolated enum Audio: Sendable {
-        /// Fresh from the recorder: each source on its own, so the microphone is known to be
-        /// the user and only the system track needs its speakers told apart.
+        /// Fresh from the recorder: each source on its own. Usually the microphone is the user
+        /// and only the system track needs its speakers told apart; when the system track said
+        /// nothing the meeting was in one room, and the microphone is split instead.
         case tracks([AudioSource: URL])
         /// An older recording where only the mix is left.
         case mixed(URL)
@@ -283,7 +288,8 @@ nonisolated struct EnhancementRequest: Sendable {
     var words: [UUID: [TimedWord]] = [:]
     /// Replace the text with a new transcription.
     var transcribe: Bool
-    /// Split the other side into individual voices.
+    /// Split the other side into individual voices, or the people at the microphone when
+    /// nothing came from the computer.
     var identifySpeakers: Bool
 }
 

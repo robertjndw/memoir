@@ -181,6 +181,14 @@ struct TranscriptView: View {
         .frame(width: 720, height: 480)
 }
 
+#Preview("In person") {
+    @Previewable @State var model = AppModel.preview(samples: true)
+    TranscriptView(meeting: model.previewMeeting("Roadmap Workshop"), playback: PlaybackController(), findRequested: .constant(false))
+        .environment(model)
+        .modelContainer(model.container)
+        .frame(width: 720, height: 480)
+}
+
 #Preview("Identifying speakers") {
     @Previewable @State var model = AppModel.preview(samples: true) {
         $0.simulateEnhancing($0.previewMeeting("Design Review"))

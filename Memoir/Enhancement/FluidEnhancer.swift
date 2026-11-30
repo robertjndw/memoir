@@ -122,19 +122,23 @@ private nonisolated struct EnhancementRun: Sendable {
             words = Dictionary(uniqueKeysWithValues: zip(sources, results))
         }
 
-        var turns: [SpeakerTurn]?
-        if request.identifySpeakers, let system = tracks[.system] {
-            turns = try await diarize(system)
+        var diarized: AudioSource?
+        var turns: [SpeakerTurn] = []
+        if request.identifySpeakers {
+            let systemHasSpeech = TranscriptAssembler.systemHasSpeech(transcribed: words[.system], lines: request.lines)
+            diarized = TranscriptAssembler.diarizedTrack(systemHasSpeech: systemHasSpeech, available: Set(tracks.keys))
+            if let diarized, let url = tracks[diarized] {
+                turns = try await diarize(url)
+            }
         }
-        let others: TranscriptAssembler.Attribution =
-            turns.map { .turns($0, user: nil, others: .others) } ?? .speaker(.others)
+        let (user, others) = TranscriptAssembler.sides(diarized: diarized, turns: turns)
 
         // A side without a track keeps what the live transcript has for it.
         var drafts: [TranscriptAssembler.Draft] = []
         if let userWords = words[.microphone] {
-            drafts += TranscriptAssembler.lines(from: userWords, attribution: .speaker(.me))
+            drafts += TranscriptAssembler.lines(from: userWords, attribution: user)
         } else {
-            drafts += TranscriptAssembler.lines(keeping: userLines, words: request.words, attribution: .speaker(.me))
+            drafts += TranscriptAssembler.lines(keeping: userLines, words: request.words, attribution: user)
         }
         if let otherWords = words[.system] {
             drafts += TranscriptAssembler.lines(from: otherWords, attribution: others)
@@ -149,9 +153,7 @@ private nonisolated struct EnhancementRun: Sendable {
         var attribution = TranscriptAssembler.Attribution.lines(request.lines, fallback: .unknown)
         if request.identifySpeakers {
             let turns = try await diarize(url)
-            let user = TranscriptAssembler.userCluster(in: turns, lines: request.lines, words: request.words)
-            // Without a convincing match nobody can be called the user, so nobody is "Others".
-            attribution = .turns(turns, user: user, others: user == nil ? .unknown : .others)
+            attribution = TranscriptAssembler.mixed(turns: turns, lines: request.lines, words: request.words)
         }
         let drafts = if let words {
             TranscriptAssembler.lines(from: words, attribution: attribution)

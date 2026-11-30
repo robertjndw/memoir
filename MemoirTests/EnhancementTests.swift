@@ -226,6 +226,167 @@ struct TranscriptAssemblerTests {
         #expect(Assembler.userCluster(in: turns, lines: [line]) == 0)
         #expect(Assembler.userCluster(in: turns, lines: [line], words: words) == 1)
     }
+
+    // MARK: Meetings in one room
+
+    static let twoInTheRoom = [
+        SpeakerTurn(start: 0, end: 2, cluster: 0), SpeakerTurn(start: 2, end: 4, cluster: 1), SpeakerTurn(start: 4, end: 6, cluster: 0),
+    ]
+    static let roomWords = words("a b c d e", from: 0.1) + words("f g h i", from: 2.1) + words("j k", from: 4.1)
+
+    /// What `EnhancementRun.enhance(tracks:)` does with the decisions, minus the models: the
+    /// turns stand in for whatever the chosen track would be diarized into.
+    static func enhanceTracks(
+        available: Set<AudioSource>,
+        transcribed: [AudioSource: [TimedWord]],
+        lines: [TranscriptLine],
+        turns: [AudioSource: [SpeakerTurn]]
+    ) -> (diarized: AudioSource?, lines: [TranscriptLine]) {
+        let hasSpeech = Assembler.systemHasSpeech(transcribed: transcribed[.system], lines: lines)
+        let source = Assembler.diarizedTrack(systemHasSpeech: hasSpeech, available: available)
+        let (user, others) = Assembler.sides(diarized: source, turns: source.flatMap { turns[$0] } ?? [])
+        var drafts: [Assembler.Draft] = []
+        if let mine = transcribed[.microphone] {
+            drafts += Assembler.lines(from: mine, attribution: user)
+        } else {
+            drafts += Assembler.lines(keeping: lines.filter { $0.speaker == .me }, words: [:], attribution: user)
+        }
+        if let theirs = transcribed[.system] {
+            drafts += Assembler.lines(from: theirs, attribution: others)
+        } else {
+            drafts += Assembler.lines(keeping: lines.filter { $0.speaker != .me }, words: [:], attribution: others)
+        }
+        return (source, Assembler.finish(drafts))
+    }
+
+    @Test func aTranscribedSystemTrackDecidesWhetherTheComputerSpoke() {
+        let others = [TranscriptLine(speaker: .others, start: 0, end: 1, text: "live")]
+        #expect(Assembler.systemHasSpeech(transcribed: Self.words("hello", from: 0), lines: []))
+        // The new transcription replaces the live lines, so they no longer count once it heard nothing.
+        #expect(!Assembler.systemHasSpeech(transcribed: [], lines: others))
+        #expect(!Assembler.systemHasSpeech(transcribed: [TimedWord(text: " ", start: 0, end: 1)], lines: others))
+    }
+
+    @Test func withoutANewTranscriptionTheLiveLinesDecide() {
+        #expect(Assembler.systemHasSpeech(transcribed: nil, lines: [TranscriptLine(speaker: .others, start: 0, end: 1, text: "hi")]))
+        #expect(Assembler.systemHasSpeech(transcribed: nil, lines: [TranscriptLine(speaker: .unknown, start: 0, end: 1, text: "hi")]))
+        #expect(!Assembler.systemHasSpeech(transcribed: nil, lines: [Self.meLine(0, 1)]))
+        #expect(!Assembler.systemHasSpeech(transcribed: nil, lines: [TranscriptLine(speaker: .others, start: 0, end: 1, text: "  ")]))
+        #expect(!Assembler.systemHasSpeech(transcribed: nil, lines: []))
+    }
+
+    @Test func diarizesTheSystemTrackWhenTheComputerSpokeAndTheMicrophoneOtherwise() {
+        #expect(Assembler.diarizedTrack(systemHasSpeech: true, available: [.microphone, .system]) == .system)
+        #expect(Assembler.diarizedTrack(systemHasSpeech: false, available: [.microphone, .system]) == .microphone)
+        #expect(Assembler.diarizedTrack(systemHasSpeech: false, available: [.microphone]) == .microphone)
+        // The silent system track is never diarized, even when it is all there is.
+        #expect(Assembler.diarizedTrack(systemHasSpeech: false, available: [.system]) == nil)
+        #expect(Assembler.diarizedTrack(systemHasSpeech: true, available: [.microphone]) == nil)
+        #expect(Assembler.diarizedTrack(systemHasSpeech: false, available: []) == nil)
+    }
+
+    @Test func aCallSplitsTheSystemTrackAndKeepsTheMicrophoneAsTheUser() {
+        let result = Self.enhanceTracks(
+            available: [.microphone, .system],
+            transcribed: [.microphone: Self.words("mine.", from: 10), .system: Self.roomWords],
+            lines: [],
+            turns: [.system: Self.twoInTheRoom, .microphone: Self.twoInTheRoom])
+        #expect(result.diarized == .system)
+        #expect(result.lines.map(\.speaker) == [.others, .others, .others, .me])
+        #expect(result.lines.map(\.voice) == [1, 2, 1, nil])
+    }
+
+    @Test func aMeetingInOneRoomSplitsTheMicrophoneIntoUnknownSpeakers() {
+        let result = Self.enhanceTracks(
+            available: [.microphone, .system],
+            transcribed: [.microphone: Self.roomWords, .system: []],
+            lines: [],
+            turns: [.microphone: Self.twoInTheRoom])
+        #expect(result.diarized == .microphone)
+        #expect(result.lines.allSatisfy { $0.speaker == .unknown })
+        #expect(result.lines.map(\.label) == ["Speaker 1", "Speaker 2", "Speaker 1"])
+    }
+
+    @Test func oneVoiceOnTheMicrophoneStaysTheUser() {
+        let result = Self.enhanceTracks(
+            available: [.microphone, .system],
+            transcribed: [.microphone: Self.roomWords, .system: []],
+            lines: [],
+            turns: [.microphone: [SpeakerTurn(start: 0, end: 6, cluster: 3)]])
+        #expect(result.diarized == .microphone)
+        #expect(result.lines.allSatisfy { $0.speaker == .me && $0.voice == nil })
+        #expect(result.lines.map(\.label).allSatisfy { $0 == "You" })
+    }
+
+    @Test func noVoicesOnTheMicrophoneStaysTheUser() {
+        guard case .speaker(.me) = Assembler.sharedMicrophone([]) else {
+            Issue.record("Without any turns the microphone should stay the user's")
+            return
+        }
+    }
+
+    @Test func aRecordingWithOnlyAMicrophoneTrackSplitsTheRoom() {
+        // No system track at all and no new transcription: the live lines are all the user's.
+        let live = [
+            TranscriptLine(speaker: .me, start: 0, end: 1.9, text: "Morning all"),
+            TranscriptLine(speaker: .me, start: 2.1, end: 3.9, text: "Hi there"),
+        ]
+        let result = Self.enhanceTracks(available: [.microphone], transcribed: [:], lines: live, turns: [.microphone: Self.twoInTheRoom])
+        #expect(result.diarized == .microphone)
+        #expect(result.lines.map(\.text) == ["Morning all", "Hi there"])
+        #expect(result.lines.map(\.speaker) == [.unknown, .unknown])
+        #expect(result.lines.map(\.voice) == [1, 2])
+    }
+
+    @Test func liveLinesFromTheComputerKeepTheCallShapeWithoutANewTranscription() {
+        let live = [Self.meLine(0, 1), TranscriptLine(speaker: .others, start: 2.1, end: 3.9, text: "theirs")]
+        let result = Self.enhanceTracks(
+            available: [.microphone, .system], transcribed: [:], lines: live,
+            turns: [.system: Self.twoInTheRoom, .microphone: Self.twoInTheRoom])
+        #expect(result.diarized == .system)
+        #expect(result.lines.map(\.speaker) == [.me, .others])
+        #expect(result.lines.map(\.voice) == [nil, 1])
+    }
+
+    @Test func aMixedFileWithOnlyTheUsersLinesSplitsTheRoom() {
+        let lines = [Self.meLine(0, 2), Self.meLine(2, 4), Self.meLine(4, 6)]
+        let attribution = Assembler.mixed(turns: Self.twoInTheRoom, lines: lines)
+        let result = Assembler.finish(Assembler.lines(from: Self.roomWords, attribution: attribution))
+        #expect(result.allSatisfy { $0.speaker == .unknown })
+        #expect(result.map(\.voice) == [1, 2, 1])
+
+        let solo = Assembler.mixed(turns: [SpeakerTurn(start: 0, end: 6, cluster: 0)], lines: lines)
+        let soloResult = Assembler.finish(Assembler.lines(from: Self.roomWords, attribution: solo))
+        #expect(soloResult.allSatisfy { $0.speaker == .me && $0.voice == nil })
+        let silent = Assembler.finish(Assembler.lines(from: Self.roomWords, attribution: Assembler.mixed(turns: [], lines: lines)))
+        #expect(silent.allSatisfy { $0.speaker == .me && $0.voice == nil })
+    }
+
+    @Test func aMixedFileWithBothSidesStillFindsTheUser() {
+        let turns = [
+            SpeakerTurn(start: 0, end: 5, cluster: 0), SpeakerTurn(start: 5, end: 10, cluster: 1),
+            SpeakerTurn(start: 10, end: 15, cluster: 0), SpeakerTurn(start: 15, end: 20, cluster: 2),
+        ]
+        let lines = [Self.meLine(5.2, 9.8), TranscriptLine(speaker: .others, start: 0, end: 5, text: "x")]
+        guard case .turns(_, let user, let others) = Assembler.mixed(turns: turns, lines: lines) else {
+            Issue.record("A mixed file with both sides should be split by turns")
+            return
+        }
+        #expect(user == 1)
+        #expect(others == .others)
+
+        // Only the user's lines, but the other clusters talk where the user is silent: a call
+        // whose other side never made it into the live transcript.
+        guard case .turns(_, 1, .others) = Assembler.mixed(turns: turns, lines: [Self.meLine(5.2, 9.8)]) else {
+            Issue.record("The user's lines alone should still find the user on a call")
+            return
+        }
+
+        guard case .turns(_, nil, .unknown) = Assembler.mixed(turns: turns, lines: [TranscriptLine(speaker: .unknown, start: 0, end: 5, text: "x")]) else {
+            Issue.record("Without the user's lines nobody is the user or the other side")
+            return
+        }
+    }
 }
 
 @Suite("Optional model store")
@@ -382,6 +543,20 @@ struct EnhancementEndToEndTests {
         let lines = try await EnhancementFixture.run(request, label: "keep")
         #expect(lines.map(\.text) == live.map(\.text))
         #expect(lines.map(\.voice) == [1, 2, 1, 2])
+    }
+
+    @Test func aMeetingInOneRoomSplitsTheMicrophone() async throws {
+        let fixture = try await EnhancementFixture.make(systemTurns: Self.systemTurns, user: ("Ralph", Self.userSentence))
+        // The two voices of the call fixture, as if both people sat at the user's microphone.
+        let request = EnhancementRequest(
+            audio: .tracks([.microphone: fixture.system]),
+            locale: Locale(identifier: "en_US"), lines: [], transcribe: true, identifySpeakers: true)
+        let lines = try await EnhancementFixture.run(request, label: "room")
+
+        #expect(!lines.isEmpty)
+        #expect(lines.allSatisfy { $0.speaker == .unknown })
+        #expect(Set(lines.compactMap(\.voice)) == [1, 2])
+        #expect(lines.first?.voice == 1)
     }
 
     @Test func mixedFileFindsTheUser() async throws {
