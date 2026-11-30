@@ -59,21 +59,25 @@ nonisolated enum ProjectColor: Hashable, Sendable {
     case orange
     case yellow
     case green
-    case mint
     case teal
-    case cyan
     case blue
-    case indigo
     case purple
     case pink
-    case brown
+    case gray
     /// 8 bits a channel because that is all `#RRGGBB` keeps. Anything finer would make a
     /// colour unequal to itself once saved and read back.
     case custom(red: UInt8, green: UInt8, blue: UInt8)
 
     /// In swatch order. New presets go at the end, `next(avoiding:)` hands them out in this order.
-    static let presets: [ProjectColor] = [
-        .red, .orange, .yellow, .green, .mint, .teal, .cyan, .blue, .indigo, .purple, .pink, .brown,
+    static let presets: [ProjectColor] = [.red, .orange, .yellow, .green, .teal, .blue, .purple, .pink, .gray]
+
+    /// Presets dropped from the palette. A project saved with one loads as a custom colour
+    /// close to the old system colour, so it looks the same and shows on the custom swatch.
+    private static let retiredPresets: [String: ProjectColor] = [
+        "mint": .custom(red: 0, green: 199, blue: 190),
+        "cyan": .custom(red: 85, green: 190, blue: 240),
+        "indigo": .custom(red: 88, green: 86, blue: 214),
+        "brown": .custom(red: 162, green: 132, blue: 94),
     ]
 
     var isCustom: Bool {
@@ -86,20 +90,17 @@ nonisolated enum ProjectColor: Hashable, Sendable {
         case .orange: "orange"
         case .yellow: "yellow"
         case .green: "green"
-        case .mint: "mint"
         case .teal: "teal"
-        case .cyan: "cyan"
         case .blue: "blue"
-        case .indigo: "indigo"
         case .purple: "purple"
         case .pink: "pink"
-        case .brown: "brown"
+        case .gray: "gray"
         case .custom(let r, let g, let b): String(format: "#%02X%02X%02X", r, g, b)
         }
     }
 
     init?(storedValue: String) {
-        if let preset = Self.presets.first(where: { $0.storedValue == storedValue }) {
+        if let preset = Self.presets.first(where: { $0.storedValue == storedValue }) ?? Self.retiredPresets[storedValue] {
             self = preset
             return
         }

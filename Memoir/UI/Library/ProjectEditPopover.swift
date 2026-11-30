@@ -42,8 +42,7 @@ struct ProjectEditPopover: View {
                 color: project.color
             )
         }
-        // Exactly the row of swatches, so the name field and the symbol grid line up with it.
-        .frame(width: ProjectColorPicker.width)
+        .frame(width: 320)
         .padding(14)
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: project.colorRaw)
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: project.symbol)
@@ -67,12 +66,10 @@ private struct ProjectColorPicker: View {
     /// Lets the custom swatch keep its colour while the user tries out a preset.
     @State private var lastCustom: ProjectColor?
 
-    static let width = CGFloat(ProjectColor.presets.count + 1) * 28 - 6
-
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 0) {
             ForEach(ProjectColor.presets, id: \.self) { color in
-                ColorSwatch(fill: color.color, ring: color.color, label: Text(color.name), isSelected: selection == color) {
+                ColorSwatch(fill: color.color.gradient, ring: color.color, label: Text(color.name), isSelected: selection == color) {
                     selection = color
                 }
             }
@@ -90,7 +87,7 @@ private struct ProjectColorPicker: View {
     private var customSwatch: some View {
         let custom = selection.isCustom ? selection : lastCustom
         return ColorSwatch(
-            fill: custom.map { AnyShapeStyle($0.color) }
+            fill: custom.map { AnyShapeStyle($0.color.gradient) }
                 ?? AnyShapeStyle(AngularGradient(colors: [.red, .yellow, .green, .teal, .blue, .purple, .pink, .red], center: .center)),
             ring: custom?.color ?? .secondary,
             label: Text("Custom Color…"),
@@ -123,7 +120,7 @@ private struct ColorSwatch: View {
         Button(action: action) {
             Circle()
                 .fill(fill)
-                .frame(width: 16, height: 16)
+                .frame(width: 20, height: 20)
                 .padding(3)
                 .overlay {
                     if isSelected {
@@ -133,6 +130,8 @@ private struct ColorSwatch: View {
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
+        // Spread over the row, so the swatches line up with the edges of the name field and the symbol grid.
+        .frame(maxWidth: .infinity)
         .help(label)
         .accessibilityLabel(label)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

@@ -82,6 +82,8 @@ import Testing
         #expect(ProjectColor(storedValue: "#00ff80") == .custom(red: 0, green: 255, blue: 128))
         #expect(ProjectColor(storedValue: "#12345") == nil)
         #expect(ProjectColor(storedValue: "chartreuse") == nil)
+        // Retired presets keep their look as a custom colour.
+        #expect(ProjectColor(storedValue: "indigo") == .custom(red: 88, green: 86, blue: 214))
 
         let project = Project(name: "Apollo", color: .red)
         project.colorRaw = "garbage"
@@ -98,7 +100,7 @@ import Testing
         #expect(!ProjectColor.custom(red: 20, green: 40, blue: 120).isPale)
         #expect(ProjectColor.custom(red: 20, green: 20, blue: 20).isDeep)
         #expect(!ProjectColor.custom(red: 200, green: 90, blue: 40).isDeep)
-        #expect(!ProjectColor.brown.isDeep)
+        #expect(!ProjectColor.gray.isDeep)
     }
 
     @Test func assignFilesTheMeetingAndClearsTheSuggestion() {

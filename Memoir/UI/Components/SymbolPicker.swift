@@ -12,7 +12,7 @@ struct SymbolPicker: View {
 
     private static let suggested = SymbolCatalog.Category(id: "suggested", title: "Suggested", icon: "star")
     private static let columnCount = 8
-    private static let cellSize: CGFloat = 28
+    private static let cellSize: CGFloat = 34
     private static let spacing: CGFloat = 6
 
     private let catalog = SymbolCatalog.shared
@@ -108,21 +108,20 @@ struct SymbolPicker: View {
             .labelsHidden()
         } label: {
             Label(current.title, systemImage: current.icon)
-                .labelStyle(.iconOnly)
         }
         .menuStyle(.button)
         .fixedSize()
-        .help("Symbol Category: \(current.title)")
+        .help("Symbol Category")
         .accessibilityLabel("Symbol Category")
         .accessibilityValue(current.title)
     }
 
-    /// Fits the rows there are, up to a little over five, so the suggestions leave no empty
+    /// Fits the rows there are, up to a little over five, so a short list leaves no empty
     /// space and a long list shows that it scrolls. An empty result keeps room for its message.
     private func gridHeight(for count: Int) -> CGFloat {
         let rows = (count + Self.columnCount - 1) / Self.columnCount
         let content = CGFloat(rows) * Self.cellSize + CGFloat(max(rows - 1, 0)) * Self.spacing
-        return min(max(content, 100), 190)
+        return min(max(content, 120), 220)
     }
 
     private func scrollToTop(_ proxy: ScrollViewProxy) {
@@ -141,17 +140,16 @@ private struct SymbolCell: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 13))
-                .frame(width: 28, height: 28)
+                .font(.system(size: 15))
+                .frame(width: 34, height: 34)
                 .foregroundStyle(isSelected ? AnyShapeStyle(color.isPale ? .black : .white) : AnyShapeStyle(.secondary))
-                .background {
-                    if isSelected {
-                        Circle().fill(color.color)
-                    } else if isHovered {
-                        Circle().fill(.quaternary)
-                    }
-                }
-                .contentShape(.circle)
+                .background(
+                    isSelected
+                        ? AnyShapeStyle(color.color.gradient)
+                        : AnyShapeStyle(.quaternary.opacity(isHovered ? 1 : 0.5)),
+                    in: .rect(cornerRadius: 6, style: .continuous)
+                )
+                .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
@@ -166,14 +164,14 @@ private struct SymbolCell: View {
 #Preview("Suggestions") {
     @Previewable @State var selection = "folder"
     SymbolPicker(selection: $selection, suggestions: ProjectSymbols.suggested, color: .teal)
-        .frame(width: 330)
+        .frame(width: 320)
         .padding()
 }
 
 #Preview("Beyond the suggestions") {
     @Previewable @State var selection = "tortoise"
     SymbolPicker(selection: $selection, suggestions: ProjectSymbols.suggested, color: .custom(red: 200, green: 90, blue: 40))
-        .frame(width: 330)
+        .frame(width: 320)
         .padding()
 }
 #endif

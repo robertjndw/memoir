@@ -10,14 +10,11 @@ nonisolated extension ProjectColor {
         case .orange: .orange
         case .yellow: .yellow
         case .green: .green
-        case .mint: .mint
         case .teal: .teal
-        case .cyan: .cyan
         case .blue: .blue
-        case .indigo: .indigo
         case .purple: .purple
         case .pink: .pink
-        case .brown: .brown
+        case .gray: .gray
         case .custom(let r, let g, let b): Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
         }
     }
@@ -29,14 +26,11 @@ nonisolated extension ProjectColor {
         case .orange: "Orange"
         case .yellow: "Yellow"
         case .green: "Green"
-        case .mint: "Mint"
         case .teal: "Teal"
-        case .cyan: "Cyan"
         case .blue: "Blue"
-        case .indigo: "Indigo"
         case .purple: "Purple"
         case .pink: "Pink"
-        case .brown: "Brown"
+        case .gray: "Gray"
         case .custom: "Custom Color"
         }
     }
@@ -54,7 +48,7 @@ nonisolated extension ProjectColor {
     /// Too pale to read as a glyph on white. Text needs more than that, see `SpeakerNameStyle`.
     var isPale: Bool {
         switch self {
-        case .yellow, .mint, .cyan: true
+        case .yellow: true
         case .custom(let r, let g, let b):
             // The presets were judged by eye. A custom colour gets the same test the glyphs
             // have to pass: 3:1 against white, which needs a relative luminance of 0.3 or less.
