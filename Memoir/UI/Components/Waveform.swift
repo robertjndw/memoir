@@ -96,46 +96,6 @@ struct WaveformScrubber: View {
     }
 }
 
-/// Scrolling level history while recording. Each bar takes the colour of the louder source.
-struct LiveWaveform: View {
-    var barCount = 44
-
-    @Environment(AppModel.self) private var model
-    @State private var history: [AudioLevels] = []
-
-    var body: some View {
-        Canvas { context, size in
-            let step = size.width / CGFloat(barCount)
-            let barWidth = max(1.5, step * 0.55)
-            let mid = size.height / 2
-            let padding = barCount - history.count
-
-            for index in 0..<barCount {
-                let sample = index >= padding ? history[index - padding] : AudioLevels()
-                let level = CGFloat(max(sample.microphone, sample.system))
-                // Speech sits low on a linear scale, so boost it a bit.
-                let height = max(barWidth, pow(level, 0.7) * size.height)
-                let x = CGFloat(index) * step + (step - barWidth) / 2
-                let rect = CGRect(x: x, y: mid - height / 2, width: barWidth, height: height)
-                let isSilent = level < 0.02
-                let color: Color = isSilent ? .secondary : speakerColor(SpeakerID(speaker: sample.microphone >= sample.system ? .me : .others))
-                let age = min(1, 0.15 + Double(index) / 10)
-                context.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2), with: .color(color.opacity((isSilent ? 0.4 : 0.9) * age)))
-            }
-        }
-        .task {
-            while !Task.isCancelled {
-                // Sampled here instead of read in body, so the canvas redraws once per tick and not
-                // on every level update.
-                history.append(model.levels)
-                if history.count > barCount { history.removeFirst(history.count - barCount) }
-                try? await Task.sleep(for: .milliseconds(70))
-            }
-        }
-        .accessibilityHidden(true)
-    }
-}
-
 #if DEBUG
 extension WaveformLoader {
     /// A plausible conversation shape for previews, which have no audio file.
