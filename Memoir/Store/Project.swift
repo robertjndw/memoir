@@ -32,7 +32,7 @@ final class Project {
     ) {
         self.id = id
         self.name = name
-        colorRaw = color.rawValue
+        colorRaw = color.storedValue
         self.symbol = symbol
         self.createdAt = createdAt
         sortIndex = 0
@@ -41,8 +41,8 @@ final class Project {
     nonisolated static let defaultSymbol = "folder"
 
     var color: ProjectColor {
-        get { ProjectColor(rawValue: colorRaw) ?? .blue }
-        set { colorRaw = newValue.rawValue }
+        get { ProjectColor(storedValue: colorRaw) ?? .blue }
+        set { colorRaw = newValue.storedValue }
     }
 
     var ref: ProjectRef {
@@ -50,9 +50,11 @@ final class Project {
     }
 }
 
-/// The colours a project can have, stored by raw value. Add new cases at the end and never
-/// rename one, or stored projects fall back to blue.
-nonisolated enum ProjectColor: String, CaseIterable, Codable, Sendable {
+/// The colour of a project: one of the system colours, or any colour picked in the colour
+/// panel. Stored in `colorRaw` as the preset's name or `#RRGGBB`, so projects saved before
+/// custom colours existed load as they are. Never rename a preset, or stored projects fall
+/// back to blue.
+nonisolated enum ProjectColor: Hashable, Sendable {
     case red
     case orange
     case yellow
@@ -65,15 +67,57 @@ nonisolated enum ProjectColor: String, CaseIterable, Codable, Sendable {
     case purple
     case pink
     case brown
+    /// 8 bits a channel because that is all `#RRGGBB` keeps. Anything finer would make a
+    /// colour unequal to itself once saved and read back.
+    case custom(red: UInt8, green: UInt8, blue: UInt8)
 
-    /// The first colour in the list no project has yet. Once every colour is taken, the one
-    /// used least, so a long list of projects still spreads over the palette.
+    /// In swatch order. New presets go at the end, `next(avoiding:)` hands them out in this order.
+    static let presets: [ProjectColor] = [
+        .red, .orange, .yellow, .green, .mint, .teal, .cyan, .blue, .indigo, .purple, .pink, .brown,
+    ]
+
+    var isCustom: Bool {
+        if case .custom = self { true } else { false }
+    }
+
+    var storedValue: String {
+        switch self {
+        case .red: "red"
+        case .orange: "orange"
+        case .yellow: "yellow"
+        case .green: "green"
+        case .mint: "mint"
+        case .teal: "teal"
+        case .cyan: "cyan"
+        case .blue: "blue"
+        case .indigo: "indigo"
+        case .purple: "purple"
+        case .pink: "pink"
+        case .brown: "brown"
+        case .custom(let r, let g, let b): String(format: "#%02X%02X%02X", r, g, b)
+        }
+    }
+
+    init?(storedValue: String) {
+        if let preset = Self.presets.first(where: { $0.storedValue == storedValue }) {
+            self = preset
+            return
+        }
+        guard storedValue.count == 7, storedValue.hasPrefix("#"),
+              let rgb = UInt32(storedValue.dropFirst(), radix: 16)
+        else { return nil }
+        self = .custom(red: UInt8(rgb >> 16 & 0xFF), green: UInt8(rgb >> 8 & 0xFF), blue: UInt8(rgb & 0xFF))
+    }
+
+    /// The first preset no project has yet. Once every preset is taken, the one used least, so
+    /// a long list of projects still spreads over the palette. Custom colours never count:
+    /// a new project always starts on a preset.
     static func next(avoiding used: some Sequence<ProjectColor>) -> ProjectColor {
-        var counts = Dictionary(uniqueKeysWithValues: allCases.map { ($0, 0) })
-        for color in used {
+        var counts = Dictionary(uniqueKeysWithValues: presets.map { ($0, 0) })
+        for color in used where !color.isCustom {
             counts[color, default: 0] += 1
         }
         // `min(by:)` returns the first of equal elements, so ties go to the earlier colour.
-        return allCases.min { counts[$0, default: 0] < counts[$1, default: 0] } ?? .blue
+        return presets.min { counts[$0, default: 0] < counts[$1, default: 0] } ?? .blue
     }
 }
