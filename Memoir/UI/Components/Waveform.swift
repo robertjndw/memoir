@@ -42,8 +42,8 @@ struct WaveformScrubber: View {
     @State private var width: CGFloat = 1
     @State private var isHovered = false
 
-    private static let barWidth: CGFloat = 2.5
-    private static let gap: CGFloat = 2
+    static let barWidth: CGFloat = 2.5
+    static let gap: CGFloat = 2
 
     var body: some View {
         Canvas { context, size in

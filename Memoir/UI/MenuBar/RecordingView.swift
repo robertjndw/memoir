@@ -131,9 +131,9 @@ private struct SourceLegend: View {
         let unavailable = model.unavailableSources.contains(source)
         let muted = source == .microphone && model.isMicrophoneMuted
         return HStack(spacing: 5) {
-            Capsule()
-                .fill(LiveSourceStyle.gradient(for: source))
-                .frame(width: 12, height: 4)
+            Circle()
+                .fill(LiveWaveform.color(for: source))
+                .frame(width: 6, height: 6)
             Image(systemName: unavailable || muted ? mutedSymbol : symbol)
                 .contentTransition(.symbolEffect(.replace))
             Text(label)
