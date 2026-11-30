@@ -447,9 +447,8 @@ private struct IntelligencePane: View {
     }
 }
 
-/// The choice of language model with everything it takes to set one up. A form section, used
-/// by Settings and by the setup assistant.
-struct LanguageModelSection: View {
+/// The choice of language model with everything it takes to set one up.
+private struct LanguageModelSection: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -509,9 +508,12 @@ struct LanguageModelSection: View {
     }
 }
 
-/// Server, key and model of the custom language model, with a way to try them out.
-private struct CustomModelFields: View {
+/// Server, key and model of the custom language model, with a way to try them out. Form
+/// rows, used by Settings and by the setup assistant.
+struct CustomModelFields: View {
     @Bindable var settings: AppSettings
+    /// The setup assistant leaves the context window at its default to stay short.
+    var showsContextWindow = true
 
     private enum Check: Equatable {
         case idle
@@ -573,6 +575,19 @@ private struct CustomModelFields: View {
             }
         }
 
+        if showsContextWindow { contextWindowRow }
+
+        LabeledContent {
+            Button("Test Connection", action: runCheck)
+                .disabled(!configuration.isComplete || check == .running)
+        } label: {
+            checkLabel
+        }
+        .task(id: connection) { await loadModels() }
+        .onChange(of: configuration) { check = .idle }
+    }
+
+    private var contextWindowRow: some View {
         LabeledContent {
             HStack(spacing: 10) {
                 Slider(value: contextStep, in: 0...Double(Self.contextSizes.count - 1), step: 1)
@@ -587,15 +602,6 @@ private struct CustomModelFields: View {
             Text("Context window")
             Text("Tokens the model takes at once. Longer meetings are summarized in parts.")
         }
-
-        LabeledContent {
-            Button("Test Connection", action: runCheck)
-                .disabled(!configuration.isComplete || check == .running)
-        } label: {
-            checkLabel
-        }
-        .task(id: connection) { await loadModels() }
-        .onChange(of: configuration) { check = .idle }
     }
 
     @ViewBuilder private var checkLabel: some View {
