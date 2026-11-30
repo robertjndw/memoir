@@ -18,6 +18,11 @@ struct NewProjectRequest: Equatable {
 /// Library actions for the menu bar that work with or without an open meeting.
 struct LibraryActions {
     let newProject: () -> Void
+    let editSummaryInstructions: (SummaryInstructionsTarget) -> Void
+    /// The project selected in the sidebar, for the File menu's project item.
+    let selectedProject: ProjectMenuItem?
+    /// False while the language model is off, as in Settings.
+    let summariesEnabled: Bool
 }
 
 extension FocusedValues {
@@ -28,6 +33,7 @@ extension FocusedValues {
 struct LibrarySidebar: View {
     @Binding var selection: SidebarItem
     @Binding var newProject: NewProjectRequest?
+    let editSummaryInstructions: (Project) -> Void
     /// Files the dragged meetings in a project.
     let file: (_ meetingIDs: [UUID], _ project: Project) -> Void
 
@@ -100,6 +106,8 @@ struct LibrarySidebar: View {
         .contextMenu {
             Button("Rename") { renamingID = project.id }
             Button("Edit Project…") { editingID = project.id }
+            Button("Summary Instructions…") { editSummaryInstructions(project) }
+                .disabled(model.settings.intelligenceProvider == .off)
             Divider()
             Button("Delete Project…", role: .destructive) { deleteTarget = project }
         }

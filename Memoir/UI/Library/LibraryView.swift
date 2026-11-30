@@ -11,6 +11,9 @@ struct LibraryView: View {
     @State private var sidebarSelection: SidebarItem
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
     @State private var newProject: NewProjectRequest?
+    /// Every way into the summary instructions ends here, so the window shows one sheet at
+    /// most whether it was the sidebar, the File menu or a summary that asked.
+    @State private var instructionsTarget: SummaryInstructionsTarget?
     @AppStorage("meetingsLayout") private var meetingsLayout: MeetingsLayout = .list
     @State private var selectedID: UUID?
     @State private var searchText = ""
@@ -32,7 +35,11 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            LibrarySidebar(selection: $sidebarSelection, newProject: $newProject) { ids, project in
+            LibrarySidebar(
+                selection: $sidebarSelection,
+                newProject: $newProject,
+                editSummaryInstructions: { instructionsTarget = .project($0.id) }
+            ) { ids, project in
                 for meeting in ids.compactMap(model.meeting(with:)) {
                     move(meeting, to: project)
                 }
@@ -46,7 +53,15 @@ struct LibraryView: View {
         }
         .frame(minWidth: 860, minHeight: 520)
         .environment(\.meetingCommands, commands)
-        .focusedSceneValue(\.libraryActions, LibraryActions(newProject: { startNewProject() }))
+        .focusedSceneValue(\.libraryActions, LibraryActions(
+            newProject: { startNewProject() },
+            editSummaryInstructions: { instructionsTarget = $0 },
+            selectedProject: selectedProject.map(ProjectMenuItem.init),
+            summariesEnabled: model.settings.intelligenceProvider != .off
+        ))
+        .sheet(item: $instructionsTarget) { target in
+            SummaryInstructionsSheet(target: target)
+        }
         .onAppear(perform: applyPendingSelection)
         .onChange(of: model.librarySelection) { applyPendingSelection() }
         .onChange(of: model.libraryAskRequested, initial: true) { _, requested in
@@ -63,6 +78,7 @@ struct LibraryView: View {
         }
         .onChange(of: projects.map(\.id)) { _, ids in
             if case .project(let id) = sidebarSelection, !ids.contains(id) { sidebarSelection = .meetings }
+            if case .project(let id) = instructionsTarget, !ids.contains(id) { instructionsTarget = nil }
         }
         .onChange(of: meetingsLayout) { _, layout in
             if layout == .calendar { revealSelectionInCalendar() }
@@ -248,6 +264,13 @@ struct LibraryView: View {
                 move(meeting, to: projectID.flatMap(model.project(with:)))
             },
             newProject: { meeting in startNewProject(filing: meeting) },
+            summaryInstructions: { meeting in
+                if let project = meeting.project, project.summaryInstructions != nil {
+                    instructionsTarget = .project(project.id)
+                } else {
+                    instructionsTarget = .general
+                }
+            },
             projects: projects.map(ProjectMenuItem.init)
         )
     }

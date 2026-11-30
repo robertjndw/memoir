@@ -6,6 +6,7 @@ struct SummaryView: View {
     let meeting: Meeting
 
     @Environment(AppModel.self) private var model
+    @Environment(\.meetingCommands) private var commands
 
     var body: some View {
         let activity = model.summaryActivity[meeting.id]
@@ -15,7 +16,8 @@ struct SummaryView: View {
             hasTranscript: !meeting.segments.isEmpty,
             completedItems: Set(meeting.completedActionItems),
             summarize: { Task { await model.summarize(meeting) } },
-            toggleItem: { model.toggleActionItem($0, in: meeting) }
+            toggleItem: { model.toggleActionItem($0, in: meeting) },
+            editInstructions: { commands.summaryInstructions(meeting) }
         )
         .onAppear { model.refresh() }
     }
@@ -51,6 +53,9 @@ struct SummaryPane: View {
     var completedItems: Set<String> = []
     let summarize: () -> Void
     var toggleItem: ((String) -> Void)?
+    /// Opens the instructions this meeting's summaries are written with. Nil leaves the
+    /// button out.
+    var editInstructions: (() -> Void)?
 
     var body: some View {
         switch state {
@@ -158,6 +163,16 @@ struct SummaryPane: View {
                 Label("Regenerate", systemImage: "arrow.clockwise")
             }
             .disabled(availability != .available || !hasTranscript)
+            if let editInstructions {
+                // Borderless because it changes the next summary, not this one.
+                Button(action: editInstructions) {
+                    Label("Summary Instructions…", systemImage: "slider.horizontal.3")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("Change how summaries are written")
+                .disabled(availability == .turnedOff)
+            }
         }
         .controlSize(.regular)
     }
@@ -217,7 +232,7 @@ private struct ErrorBanner: View {
 }
 
 #Preview("Summary") {
-    SummaryPane(state: .ready(.sample), availability: .available, hasTranscript: true, summarize: {})
+    SummaryPane(state: .ready(.sample), availability: .available, hasTranscript: true, summarize: {}, editInstructions: {})
         .frame(width: 720, height: 600)
 }
 

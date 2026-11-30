@@ -15,6 +15,9 @@ final class Project {
     /// Not used yet, projects are listed by name. Stored from the start so manual ordering
     /// later needs no migration.
     var sortIndex: Int
+    /// `summaryInstructions` as JSON. Optional with no default so stores from before it
+    /// existed get a lightweight migration.
+    var summaryInstructionsData: Data?
 
     // Deleting a project keeps its meetings. `AppModel.deleteProject` also clears the link
     // on each meeting itself rather than relying on the nullify rule alone.
@@ -43,6 +46,13 @@ final class Project {
     var color: ProjectColor {
         get { ProjectColor(rawValue: colorRaw) ?? .blue }
         set { colorRaw = newValue.rawValue }
+    }
+
+    /// How this project's meetings are summarized. Nil follows the general instructions in
+    /// Settings.
+    var summaryInstructions: SummaryInstructions? {
+        get { summaryInstructionsData.flatMap { try? JSONDecoder().decode(SummaryInstructions.self, from: $0) } }
+        set { summaryInstructionsData = newValue.flatMap { try? JSONEncoder().encode($0) } }
     }
 
     var ref: ProjectRef {

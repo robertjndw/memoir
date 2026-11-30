@@ -4,6 +4,8 @@ import FoundationModels
 /// What a single generation is for, which decides the shape of its output.
 nonisolated enum GenerationKind: Sendable {
     case summary
+    /// A summary in the user's own format instead of the standard sections.
+    case documentSummary
     case condense
     case projectChoice(labels: [String])
 }
@@ -16,10 +18,12 @@ nonisolated protocol GenerationBackend: Sendable {
     /// Tokens the instructions and the output format of one request take up.
     func overhead(_ kind: GenerationKind, instructions: String, budget: ContextBudget) async -> Int
     /// `emit` gets the summary as far as it is written, each call replacing the last.
+    /// `asDocument` asks for the user's format, which the instructions then describe.
     func summarize(
         instructions: String,
         prompt: String,
         maximumTokens: Int,
+        asDocument: Bool,
         emit: @escaping @Sendable (MeetingSummary) -> Void
     ) async throws -> MeetingSummary
     func condense(instructions: String, prompt: String, maximumTokens: Int) async throws -> String
@@ -38,6 +42,7 @@ nonisolated struct AppleGenerationBackend: GenerationBackend {
     func overhead(_ kind: GenerationKind, instructions: String, budget: ContextBudget) async -> Int {
         let schema: GenerationSchema? = switch kind {
         case .summary: GeneratedSummary.generationSchema
+        case .documentSummary: GeneratedDocumentSummary.generationSchema
         case .condense: nil
         case .projectChoice(let labels): try? ProjectChooser.schema(labels: labels)
         }
@@ -48,27 +53,45 @@ nonisolated struct AppleGenerationBackend: GenerationBackend {
         instructions: String,
         prompt: String,
         maximumTokens: Int,
+        asDocument: Bool,
         emit: @escaping @Sendable (MeetingSummary) -> Void
     ) async throws -> MeetingSummary {
         let session = LanguageModelSession(model: model, instructions: instructions)
-        let stream = session.streamResponse(
-            to: prompt,
-            generating: GeneratedSummary.self,
-            options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: maximumTokens)
+        let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: maximumTokens)
+        if asDocument {
+            return try await Self.collect(
+                session.streamResponse(to: prompt, generating: GeneratedDocumentSummary.self, options: options),
+                partial: MeetingSummary.init, complete: { MeetingSummary(try GeneratedDocumentSummary($0)) }, emit: emit
+            )
+        }
+        return try await Self.collect(
+            session.streamResponse(to: prompt, generating: GeneratedSummary.self, options: options),
+            partial: MeetingSummary.init, complete: { MeetingSummary(try GeneratedSummary($0)) }, emit: emit
         )
+    }
+
+    /// Emits each snapshot that changed the summary and returns the finished one. The last
+    /// raw content is read again as the complete type, which catches what the partial type
+    /// lets through half-written.
+    private static func collect<Content: Generable>(
+        _ stream: LanguageModelSession.ResponseStream<Content>,
+        partial: (Content.PartiallyGenerated) -> MeetingSummary,
+        complete: (GeneratedContent) throws -> MeetingSummary,
+        emit: (MeetingSummary) -> Void
+    ) async throws -> MeetingSummary {
         var latest: MeetingSummary?
         var lastRaw: GeneratedContent?
         for try await snapshot in stream {
             try Task.checkCancellation()
             lastRaw = snapshot.rawContent
-            let partial = MeetingSummary(snapshot.content)
-            if partial != latest {
-                latest = partial
-                emit(partial)
+            let summary = partial(snapshot.content)
+            if summary != latest {
+                latest = summary
+                emit(summary)
             }
         }
-        if let lastRaw, let complete = try? GeneratedSummary(lastRaw) {
-            return MeetingSummary(complete)
+        if let lastRaw, let summary = try? complete(lastRaw) {
+            return summary
         }
         guard let latest else { throw IntelligenceError.failed("") }
         return latest

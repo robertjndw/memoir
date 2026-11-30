@@ -40,6 +40,10 @@ struct SummaryContent: View {
                     }
                 }
             }
+            if let document = summary.document, !document.isEmpty {
+                SummaryDocumentView(markdown: document)
+                    .transition(.blurReplace)
+            }
         }
         .textSelection(.enabled)
         // Only structural growth animates, so streamed text does not re-animate per update.
@@ -47,7 +51,8 @@ struct SummaryContent: View {
     }
 
     private var structure: [Int] {
-        [summary.overview.isEmpty ? 0 : 1, summary.keyPoints.count, summary.decisions.count, summary.actionItems.count]
+        [summary.overview.isEmpty ? 0 : 1, summary.keyPoints.count, summary.decisions.count, summary.actionItems.count,
+         (summary.document ?? "").isEmpty ? 0 : 1]
     }
 
     private func section(
@@ -202,7 +207,15 @@ extension MeetingSummary {
             }
             blocks.append("## Action Items\n" + lines.joined(separator: "\n"))
         }
+        if let document, !document.isEmpty { blocks.append(document) }
         return blocks.joined(separator: "\n\n")
+    }
+
+    /// One level down, for a document that goes under a heading of its own in an export.
+    nonisolated static func demotingHeadings(in markdown: String) -> String {
+        markdown.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            line.prefixMatch(of: /#{1,5}\s/) != nil ? "#" + line : String(line)
+        }.joined(separator: "\n")
     }
 }
 

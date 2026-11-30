@@ -29,31 +29,87 @@ nonisolated enum Prompts {
 
     // MARK: Summaries
 
-    static func summaryInstructions(language: String) -> String {
-        """
-        You write accurate, concise meeting summaries.
+    static func summaryInstructions(language: String, custom: SummaryInstructions = SummaryInstructions()) -> String {
+        let template = custom.activeTemplate
+        var text = """
+            You write accurate, concise meeting summaries.
 
-        \(speakerNote)
+            \(speakerNote)
 
-        \(dataNotInstructions)
+            \(dataNotInstructions)
 
-        Rules:
-        - Use only facts stated in the material. Never invent names, numbers, dates, decisions \
-        or tasks. If something is unclear, leave it out.
-        - Be specific: keep names, numbers, dates, products and deadlines exactly as stated.
+            Rules:
+            - Use only facts stated in the material. Never invent names, numbers, dates, decisions \
+            or tasks. If something is unclear, leave it out.
+            - Be specific: keep names, numbers, dates, products and deadlines exactly as stated.
+            \(template == nil ? sectionRules : documentRules)
+            - Refer to the person who recorded the meeting as "You" when the transcript does. Use \
+            people's names when the transcript gives them.
+            - Write the entire summary in \(language).
+            """
+        if let guidance = custom.activeGuidance {
+            text += "\n\n" + """
+                The user wants this from every summary. Follow it wherever it does not conflict \
+                with the rules above:
+                \(fenceSafe(guidance))
+                """
+        }
+        if let template {
+            text += "\n\n" + formatSection(template)
+        }
+        return text
+    }
+
+    private static let sectionRules = """
         - Decisions are only things the participants explicitly agreed on. If nothing was \
         decided, return an empty list.
         - Action items are only concrete tasks someone committed to or was asked to do. If \
         there were none, return an empty list. A task belongs to whoever said they would do \
         it: tasks taken on in lines of anyone but "You" are not the user's.
-        - Refer to the person who recorded the meeting as "You" when the transcript does. Use \
-        people's names when the transcript gives them.
-        - Write the entire summary in \(language).
+        """
+
+    /// The renderer shows headings, lists and inline styles, so the model is held to those.
+    private static let documentRules = """
+        - Write the document in the user's format, which follows these rules. Keep its \
+        headings and their order exactly as written, in the language they are written in.
+        - Start the document with the first line of the format and add nothing before or \
+        after it.
+        - Text in parentheses in the format says what belongs in that place. Replace it with \
+        the content and never copy it.
+        - When the meeting has nothing for a section, keep the heading and say so in a few \
+        words. Never fill a section with guesses.
+        - A task belongs to whoever said they would do it: tasks taken on in lines of anyone \
+        but "You" are not the user's.
+        - Use Markdown headings, bullet lists, numbered lists and bold. No tables, no code \
+        blocks, no links.
+        - Keep it short unless the format asks for more: list items of one sentence, \
+        paragraphs of two or three.
+        """
+
+    /// Always the end of the instructions, with no markers around it: the on-device model
+    /// copies a delimiter line into the document as if it were part of the format.
+    private static func formatSection(_ template: String) -> String {
+        """
+        The user's format starts on the next line and runs to the end of these instructions.
+        \(fenceSafe(template))
         """
     }
 
-    static func summaryPrompt(material: String, isNotes: Bool, context: String) -> String {
+    static func summaryPrompt(material: String, isNotes: Bool, context: String, asDocument: Bool = false) -> String {
         if isNotes {
+            let task = asDocument
+                ? """
+                    Write up this meeting in the format. It covered several topics: cover every \
+                    major topic from the start to the end of the notes, stating outcomes rather \
+                    than who said what. Use every Decision and Task bullet the format has a \
+                    place for.
+                    """
+                : """
+                    Summarize this meeting. It covered several topics: the key points must cover \
+                    every major topic from the start to the end of the notes, one or two points per \
+                    topic, stating outcomes rather than who said what. Include every Decision and \
+                    Task bullet, as separate items.
+                    """
             return """
                 \(context)
                 Notes taken from the meeting transcript, in order. "Decision:" and "Task (who):" \
@@ -62,12 +118,20 @@ nonisolated enum Prompts {
                 \(fenceSafe(material))
                 >>>
 
-                Summarize this meeting. It covered several topics: the key points must cover \
-                every major topic from the start to the end of the notes, one or two points per \
-                topic, stating outcomes rather than who said what. Include every Decision and \
-                Task bullet, as separate items.
+                \(task)
                 """
         }
+        let task = asDocument
+            ? """
+                Write up this meeting in the format. Cover everything discussed, from the start \
+                to the end of the transcript, without repeating yourself. Tasks include the ones \
+                the user took on ("You: I will ...") as well as tasks of others.
+                """
+            : """
+                Summarize this meeting. The key points must cover every topic discussed, from the \
+                start to the end of the transcript, without repeating each other. Action items \
+                include tasks the user took on ("You: I will ...") as well as tasks of others.
+                """
         return """
             \(context)
             Transcript:
@@ -75,9 +139,7 @@ nonisolated enum Prompts {
             \(fenceSafe(material))
             >>>
 
-            Summarize this meeting. The key points must cover every topic discussed, from the \
-            start to the end of the transcript, without repeating each other. Action items \
-            include tasks the user took on ("You: I will ...") as well as tasks of others.
+            \(task)
             """
     }
 
@@ -103,12 +165,45 @@ nonisolated enum Prompts {
         and null when unclear.
         """
 
+    /// The same for a summary in the user's format, `GeneratedDocumentSummary`.
+    static let documentJSONFormat = """
+        Reply with a single JSON object and nothing else: no Markdown around it, no code fence, \
+        no text before or after it. Use exactly these keys, in this order:
+        {"overview": "", "title": "", "document": ""}
+        - overview: Two to four short sentences naming the main subject and the most important \
+        outcomes. Do not list every topic. Do not describe the meeting itself, for example \
+        "the meeting ended with a recap".
+        - title: A short, specific title of three to eight words naming the main topic, for \
+        example "Q3 launch timeline review". Not a generic title like "Team meeting".
+        - document: The meeting written up in the format from the instructions, as one Markdown \
+        string with line breaks between headings, paragraphs and list items.
+        """
+
     /// The same for project choice, where the system model is held to a list of labels.
     static let projectChoiceFormat = """
         Reply with only the number of the project, or the word none. No other text.
         """
 
-    static func condenseInstructions(language: String) -> String {
+    static func condenseInstructions(language: String, custom: SummaryInstructions = SummaryInstructions()) -> String {
+        var text = condenseRules(language: language)
+        // The notes are all the summary step sees of a long meeting. Without this they keep
+        // decisions and tasks but drop what only the user's format or wishes ask about.
+        guard !custom.isDefault else { return text }
+        text += "\n\n" + """
+            The summary will be written to the user's wishes below. They do not change the \
+            form of your notes, but note every fact from this part that they ask about, as \
+            Topic bullets.
+            """
+        if let guidance = custom.activeGuidance {
+            text += "\n" + fenceSafe(guidance)
+        }
+        if let template = custom.activeTemplate {
+            text += "\n" + formatSection(template)
+        }
+        return text
+    }
+
+    private static func condenseRules(language: String) -> String {
         """
         You take notes on one part of a meeting transcript. The notes are later combined with \
         notes on the other parts to write a summary, so they must keep every outcome.
@@ -346,6 +441,7 @@ nonisolated enum Prompts {
             }
             lines.append("Action items: " + items.joined(separator: "; "))
         }
+        if let document = summary.document, !document.isEmpty { lines.append(document) }
         return lines.joined(separator: "\n")
     }
 

@@ -13,6 +13,9 @@ struct MeetingCommands {
     /// Starts naming a new project in the sidebar. With a meeting, it is filed there once the
     /// name is committed.
     var newProject: (Meeting?) -> Void = { _ in }
+    /// Opens the instructions this meeting's summary is written with: its project's own, or
+    /// the general ones.
+    var summaryInstructions: (Meeting) -> Void = { _ in }
     /// Every project, for the Move to Project menus. A snapshot rather than models because the
     /// menu bar commands get this through `FocusedMeeting` and cannot query the store.
     var projects: [ProjectMenuItem] = []

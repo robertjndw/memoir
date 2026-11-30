@@ -414,6 +414,7 @@ private struct AppInfo {
 
 private struct IntelligencePane: View {
     @Environment(AppModel.self) private var model
+    @State private var isEditingInstructions = false
 
     var body: some View {
         @Bindable var settings = model.settings
@@ -424,7 +425,11 @@ private struct IntelligencePane: View {
             Section {
                 Toggle(isOn: $settings.autoSummarize) {
                     Text("Summarize meetings automatically")
-                    Text("Creates a title, overview, decisions and action items when a recording ends.")
+                    Text("Creates a title and a summary when a recording ends.")
+                }
+                .disabled(provider == .off)
+                SummaryInstructionsRow(instructions: settings.summaryInstructions) {
+                    isEditingInstructions = true
                 }
                 .disabled(provider == .off)
             }
@@ -444,6 +449,37 @@ private struct IntelligencePane: View {
         }
         .formStyle(.grouped)
         .fixedSize(horizontal: false, vertical: true)
+        .sheet(isPresented: $isEditingInstructions) {
+            SummaryInstructionsSheet(target: .general)
+        }
+    }
+}
+
+/// The general summary instructions at a glance, with the way into the editor.
+private struct SummaryInstructionsRow: View {
+    let instructions: SummaryInstructions
+    let edit: () -> Void
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: 10) {
+                Text(instructions.isDefault ? "Default" : "Customized")
+                    .foregroundStyle(.secondary)
+                Button("Customize…", action: edit)
+            }
+        } label: {
+            Text("Summary instructions")
+            Text(detail)
+        }
+    }
+
+    private var detail: LocalizedStringKey {
+        switch (instructions.activeTemplate != nil, instructions.activeGuidance != nil) {
+        case (true, true): "Your own template and guidance. Projects can have their own."
+        case (true, false): "Your own template. Projects can have their own."
+        case (false, true): "Standard sections with your guidance. Projects can have their own."
+        case (false, false): "Standard sections with no extra guidance. Projects can have their own."
+        }
     }
 }
 

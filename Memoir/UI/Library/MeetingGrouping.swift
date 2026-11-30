@@ -42,6 +42,8 @@ enum MeetingGrouping {
         if let summary = meeting.summary {
             texts += [summary.title, summary.overview] + summary.keyPoints + summary.decisions
                 + summary.actionItems.flatMap { [$0.task, $0.owner ?? ""] }
+            // Line by line, like the other fields: a query should not match across two sections.
+            texts += (summary.document ?? "").split(separator: "\n").map(String.init)
         }
         texts += meeting.segments.map(\.text)
         return texts
