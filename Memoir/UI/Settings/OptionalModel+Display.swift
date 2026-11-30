@@ -16,7 +16,7 @@ nonisolated extension OptionalModel {
 
     var detail: LocalizedStringResource {
         switch self {
-        case .speakerIdentification: "Tells apart the people on a call after the recording ends."
+        case .speakerIdentification: "Tells apart the people on a call or in the room after the recording ends."
         case .enhancedTranscription: "Transcribes again after the recording ends. Supports 25 European languages."
         }
     }

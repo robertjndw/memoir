@@ -60,7 +60,9 @@ are connected.
 `list_projects`. If no project matches, the error lists the names that exist.
 
 Transcript passages look like `[mm:ss] Speaker: text`, with "You" or "Others"
-as the speaker.
+as the speaker. With speaker identification, a speaker can also be a name or
+"Speaker 1", "Speaker 2" and so on, one person each. In an in-person meeting
+everyone, including the person who recorded it, can appear this way.
 
 ## How it works
 

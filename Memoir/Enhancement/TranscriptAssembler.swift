@@ -15,7 +15,9 @@ nonisolated enum TranscriptAssembler {
         /// Everything belongs to one side and nobody gets a voice.
         case speaker(Speaker)
         /// Each piece goes to the diarized cluster it overlaps. `user` is the cluster that is the
-        /// user (mixed files only); every other cluster becomes `others` with a voice.
+        /// user (mixed files only); every other cluster becomes `others` with a voice. `others`
+        /// is `.unknown` wherever nobody could be told apart as the user, such as a mixed file
+        /// without a convincing match or a microphone shared by several people in one room.
         case turns([SpeakerTurn], user: Int?, others: Speaker)
         /// Each piece keeps the speaker and voice of the existing line it overlaps, so a mixed
         /// file transcribed again without speaker identification does not lose its sides.
@@ -157,6 +159,23 @@ nonisolated enum TranscriptAssembler {
         lines: [TranscriptLine],
         words: [UUID: [TimedWord]] = [:]
     ) -> Int? {
+        let speech = userOverlap(of: turns, lines: lines, words: words)
+        guard speech.userTotal > 0, !turns.isEmpty else { return nil }
+        guard let best = speech.overlap.max(by: { ($0.value, -$0.key) < ($1.value, -$1.key) }) else { return nil }
+        let clusterTotal = speech.spoken[best.key] ?? 0
+        guard best.value >= minimumUserOverlap,
+              best.value / speech.userTotal >= minimumUserShare,
+              clusterTotal > 0, best.value / clusterTotal >= minimumUserShare
+        else { return nil }
+        return best.key
+    }
+
+    /// How long the user spoke in total, and how much of each cluster's speech falls on that.
+    private static func userOverlap(
+        of turns: [SpeakerTurn],
+        lines: [TranscriptLine],
+        words: [UUID: [TimedWord]]
+    ) -> (userTotal: TimeInterval, overlap: [Int: TimeInterval], spoken: [Int: TimeInterval]) {
         let userSpeech: [(start: TimeInterval, end: TimeInterval)] = lines
             .filter { $0.speaker == .me }
             .flatMap { line -> [(start: TimeInterval, end: TimeInterval)] in
@@ -167,7 +186,6 @@ nonisolated enum TranscriptAssembler {
             }
             .filter { $0.end > $0.start }
         let userTotal = userSpeech.reduce(0) { $0 + ($1.end - $1.start) }
-        guard userTotal > 0, !turns.isEmpty else { return nil }
 
         var overlap: [Int: TimeInterval] = [:]
         var spoken: [Int: TimeInterval] = [:]
@@ -177,13 +195,72 @@ nonisolated enum TranscriptAssembler {
                 overlap[turn.cluster, default: 0] += max(0, min(turn.end, range.end) - max(turn.start, range.start))
             }
         }
-        guard let best = overlap.max(by: { ($0.value, -$0.key) < ($1.value, -$1.key) }) else { return nil }
-        let clusterTotal = spoken[best.key] ?? 0
-        guard best.value >= minimumUserOverlap,
-              best.value / userTotal >= minimumUserShare,
-              clusterTotal > 0, best.value / clusterTotal >= minimumUserShare
-        else { return nil }
-        return best.key
+        return (userTotal, overlap, spoken)
+    }
+
+    // MARK: - Meetings in one room
+
+    /// Whether the computer audio carried any speech. `transcribed` is what a new transcription
+    /// of the system track heard, nil when it was not transcribed again. Only then does the
+    /// live transcript's other side count: the new transcription replaces those lines, so if
+    /// it heard nothing, nothing from the computer ends up in the transcript.
+    static func systemHasSpeech(transcribed: [TimedWord]?, lines: [TranscriptLine]) -> Bool {
+        if let transcribed {
+            return transcribed.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+        return lines.contains { $0.speaker != .me && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// The track whose speakers are told apart, out of the tracks that are long enough to use.
+    /// When nothing came from the computer the meeting happened around the microphone, so that
+    /// is where the people are. A silent system track is never worth diarizing.
+    static func diarizedTrack(systemHasSpeech: Bool, available: Set<AudioSource>) -> AudioSource? {
+        let wanted: AudioSource = systemHasSpeech ? .system : .microphone
+        return available.contains(wanted) ? wanted : nil
+    }
+
+    /// Who said what on each side of a recording with tracks, once `track` was diarized into
+    /// `turns`. A side that was not diarized keeps the speaker its track stands for.
+    static func sides(diarized track: AudioSource?, turns: [SpeakerTurn]) -> (user: Attribution, others: Attribution) {
+        switch track {
+        case .system?: (.speaker(.me), .turns(turns, user: nil, others: .others))
+        case .microphone?: (sharedMicrophone(turns), .speaker(.others))
+        case nil: (.speaker(.me), .speaker(.others))
+        }
+    }
+
+    /// Who said what on audio where the user cannot be picked out: a microphone with nothing
+    /// on the system track, or a mixed file whose only lines are the user's. Two or more voices
+    /// mean several people shared the microphone, and none of them is known to be the user. One
+    /// voice or none is a solo note or a call where the other side stayed silent, so it stays
+    /// the user's.
+    static func sharedMicrophone(_ turns: [SpeakerTurn]) -> Attribution {
+        Set(turns.map(\.cluster)).count >= 2 ? .turns(turns, user: nil, others: .unknown) : .speaker(.me)
+    }
+
+    /// Share of a cluster's speech that must fall on the user's lines before the cluster counts
+    /// as someone the microphone picked up.
+    static let sharedMicrophoneShare = 0.5
+
+    /// The attribution for a diarized mixed file. When every existing line is the user's and
+    /// several clusters mostly speak on those lines, the live transcript put a whole room on the
+    /// microphone, and `userCluster` would just pick whoever talked most. Clusters that stay off
+    /// the user's lines are a call whose other side was never transcribed live, where the user
+    /// can still be found.
+    static func mixed(turns: [SpeakerTurn], lines: [TranscriptLine], words: [UUID: [TimedWord]] = [:]) -> Attribution {
+        if !lines.isEmpty, lines.allSatisfy({ $0.speaker == .me }) {
+            let speech = userOverlap(of: turns, lines: lines, words: words)
+            let onUserLines = speech.overlap.filter { cluster, overlap in
+                let spoken = speech.spoken[cluster] ?? 0
+                return overlap >= minimumUserOverlap && spoken > 0 && overlap / spoken >= sharedMicrophoneShare
+            }
+            if speech.spoken.count <= 1 || onUserLines.count >= 2 {
+                return sharedMicrophone(turns)
+            }
+        }
+        let user = userCluster(in: turns, lines: lines, words: words)
+        // Without a convincing match nobody can be called the user, so nobody is "Others".
+        return .turns(turns, user: user, others: user == nil ? .unknown : .others)
     }
 
     // MARK: - Attribution

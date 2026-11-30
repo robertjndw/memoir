@@ -56,8 +56,9 @@ final class AppSettings {
         didSet { defaults.set(mcpEnabled, forKey: Key.mcpEnabled); mcpEnabledChanged?() }
     }
 
-    /// Split the other side of a call into individual speakers after a recording. Only takes
-    /// effect while the model for it is installed.
+    /// Split the other side of a call, or the microphone of an in-person meeting, into
+    /// individual speakers after a recording. Only takes effect while the model for it is
+    /// installed.
     var identifySpeakers: Bool {
         didSet { defaults.set(identifySpeakers, forKey: Key.identifySpeakers) }
     }
