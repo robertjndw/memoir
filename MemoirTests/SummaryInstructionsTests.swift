@@ -755,6 +755,37 @@ private nonisolated final class CapturingIntelligence: Intelligence {
         #expect(summary.markdown == "Fine.\n\n## Milestones\n- Beta is out")
     }
 
+    @Test func nothingThatLeavesTheAppCarriesTheTags() async throws {
+        let container = ModelContainer.memoir(inMemory: true)
+        let meeting = Meeting(title: "Budget review", hasCustomTitle: true)
+        meeting.status = .ready
+        meeting.summary = MeetingSummary(
+            overview: "Budget agreed.",
+            document: "## :exclamationmark.triangle orange: Risks\n- Currency swings\n\n### :person.2: Owners\n- Priya"
+        )
+        container.mainContext.insert(meeting)
+
+        // Export as Markdown and Share both go through the exporter.
+        let exported = MeetingExporter.markdown(for: meeting)
+        #expect(exported.contains("### Risks\n- Currency swings\n\n#### Owners\n- Priya"))
+        #expect(!exported.contains(":exclamationmark"))
+        #expect(!exported.contains(":person.2:"))
+
+        let tools = MCPTools(library: StoreCorpus(container: container))
+        let result = await tools.getMeeting(id: meeting.id.uuidString, includeTranscript: false, query: nil)
+        #expect(result.text.contains("## Risks\n- Currency swings"))
+        #expect(!result.text.contains("orange:"))
+
+        #expect(!MeetingGrouping.searchableTexts(of: meeting).contains { $0.contains(":person.2:") })
+        #expect(!MeetingGrouping.matches(meeting, query: "triangle"))
+    }
+
+    @Test func aTagWithAnUnknownColourIsStillNotPartOfTheTitle() {
+        #expect(SectionSymbol.stripping("## :flag grean: Milestones") == "## Milestones")
+        let custom = SummaryInstructions(usesTemplate: true, template: "## :flag grean: Milestones")
+        #expect(!Prompts.summaryInstructions(language: "English", custom: custom).contains("grean"))
+    }
+
     @Test func theMenuChangesTheHeadingTheCursorIsIn() {
         let text = "## Topics\n(One paragraph)\n\n## :flag red: Milestones"
         let inTopics = text.index(text.startIndex, offsetBy: 4)

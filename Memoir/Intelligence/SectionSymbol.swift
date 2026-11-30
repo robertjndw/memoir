@@ -34,11 +34,13 @@ nonisolated struct SectionSymbol: Hashable, Sendable {
         return (SectionSymbol(name: String(match.1), color: color), String(match.3))
     }
 
-    /// The Markdown without any tags, as the model, exports and other apps get it.
+    /// The Markdown without any tags, as the model, exports and other apps get it. The tags
+    /// only mean something in Memoir. Looser than `split`: a tag with a colour that does
+    /// not exist is no symbol, but it is still not part of the title.
     static func stripping(_ markdown: String) -> String {
         mapHeadings(in: markdown) { marks, text in
-            let (symbol, title) = split(text)
-            return symbol == nil ? nil : "\(marks) \(title)"
+            guard let match = text.wholeMatch(of: /:[a-z0-9]+(?:\.[a-z0-9]+)*(?:\s+[A-Za-z]+)?:\s*(.*)/) else { return nil }
+            return "\(marks) \(match.1)"
         }
     }
 
