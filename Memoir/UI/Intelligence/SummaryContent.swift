@@ -15,21 +15,21 @@ struct SummaryContent: View {
                     .transition(.blurReplace)
             }
             if !summary.keyPoints.isEmpty {
-                section("Key Points", symbol: "list.bullet.circle.fill", color: .blue) {
+                section("Key Points", symbol: "list.bullet.circle.fill") {
                     ForEach(Array(summary.keyPoints.enumerated()), id: \.offset) { _, point in
                         row(marker: "circle.fill") { Text(point) }
                     }
                 }
             }
             if !summary.decisions.isEmpty {
-                section("Decisions", symbol: "checkmark.seal.fill", color: .green) {
+                section("Decisions", symbol: "checkmark.seal.fill") {
                     ForEach(Array(summary.decisions.enumerated()), id: \.offset) { _, decision in
                         row(marker: "arrow.turn.down.right") { Text(decision) }
                     }
                 }
             }
             if !summary.actionItems.isEmpty {
-                section("Action Items", symbol: "checklist", color: .orange) {
+                section("Action Items", symbol: "checklist") {
                     ForEach(Array(summary.actionItems.enumerated()), id: \.offset) { _, item in
                         ActionItemRow(
                             item: item,
@@ -58,13 +58,13 @@ struct SummaryContent: View {
     private func section(
         _ title: LocalizedStringKey,
         symbol: String,
-        color: Color,
         @ViewBuilder content: () -> some View
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: symbol)
-                    .foregroundStyle(color)
+                    // Monochrome so the gradient on the overview card is the only colour that means generated.
+                    .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 Text(title)
             }

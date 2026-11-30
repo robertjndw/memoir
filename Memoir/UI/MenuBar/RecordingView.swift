@@ -7,9 +7,11 @@ struct RecordingView: View {
         VStack(alignment: .leading, spacing: 14) {
             RecordingHeader()
 
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
+                // A fixed height, so the popover keeps its size as the levels move. Low enough
+                // that the flat line of a quiet room doesn't leave a gap above and below it.
                 LiveWaveform()
-                    .frame(height: 44)
+                    .frame(height: 26)
                 SourceLegend()
             }
             .padding(.horizontal, 8)

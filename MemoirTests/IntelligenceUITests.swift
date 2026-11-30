@@ -39,4 +39,22 @@ struct IntelligenceUITests {
         )
         #expect(summary.markdown == "Short.\n\n## Decisions\n- Ship it.\n\n## Action Items\n- [ ] Write docs (Sam)")
     }
+
+    @Test func citationChipDropsBracketsAndKeepsSeekLink() {
+        let result = ChatTextFormatter.attributed("Agreed [0:31] later.", linkCitations: true)
+        let plain = String(result.characters)
+        #expect(!plain.contains("["))
+        #expect(plain.contains("0:31"))
+        let links = result.runs.compactMap(\.link)
+        #expect(links.count == 1)
+        #expect(links.first.flatMap(ChatTextFormatter.seconds(from:)) == 31)
+    }
+
+    @Test func citationChipIsInertWithoutSeeking() {
+        let result = ChatTextFormatter.attributed("Agreed [1:02:03] later.", linkCitations: false)
+        let plain = String(result.characters)
+        #expect(!plain.contains("["))
+        #expect(plain.contains("1:02:03"))
+        #expect(result.runs.allSatisfy { $0.link == nil })
+    }
 }

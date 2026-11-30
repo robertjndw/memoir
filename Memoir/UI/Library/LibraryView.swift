@@ -19,8 +19,9 @@ struct LibraryView: View {
     @State private var searchText = ""
     @State private var selectedDay = Date.now
 
-    @State private var renameTarget: Meeting?
-    @State private var renameDraft = ""
+    /// A meeting whose title should take focus once its detail is on screen. Titles are only
+    /// edited in the detail column, so Rename on a row selects the meeting and sets this.
+    @State private var pendingRenameID: UUID?
     @State private var deleteTarget: Meeting?
     @State private var exportDocument = MarkdownDocument(text: "")
     @State private var exportName = ""
@@ -83,19 +84,15 @@ struct LibraryView: View {
         .onChange(of: meetingsLayout) { _, layout in
             if layout == .calendar { revealSelectionInCalendar() }
         }
+        .onChange(of: selectedID) { _, id in
+            // A rename meant for a meeting that never made it on screen shouldn't fire later.
+            if pendingRenameID != id { pendingRenameID = nil }
+        }
         .onChange(of: meetings.map(\.id)) { _, ids in
             if let selectedID, !ids.contains(selectedID) { self.selectedID = nil }
             // Here rather than in the column, which only sees one project's meetings and would
             // throw out the cached texts of all the others.
             MeetingGrouping.searchTexts.prune(keeping: Set(ids))
-        }
-        .alert("Rename Meeting", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
-            TextField("Title", text: $renameDraft)
-            Button("Rename") {
-                if let renameTarget { model.rename(renameTarget, to: renameDraft) }
-                renameTarget = nil
-            }
-            Button("Cancel", role: .cancel) { renameTarget = nil }
         }
         .confirmationDialog(
             "Delete this meeting?",
@@ -172,7 +169,7 @@ struct LibraryView: View {
             ChatView(scope: .library, onSeek: nil)
                 .navigationTitle("Ask Memoir")
         } else if let selectedID, let meeting = meetings.first(where: { $0.id == selectedID }) {
-            MeetingDetailView(meeting: meeting)
+            MeetingDetailView(meeting: meeting, pendingRename: $pendingRenameID)
                 .id(meeting.id)
         } else if let project = selectedProject {
             projectDetail(project)
@@ -238,8 +235,8 @@ struct LibraryView: View {
     private var commands: MeetingCommands {
         MeetingCommands(
             rename: { meeting in
-                renameDraft = meeting.title
-                renameTarget = meeting
+                selectedID = meeting.id
+                pendingRenameID = meeting.id
             },
             export: { meeting in
                 exportDocument = MarkdownDocument(text: MeetingExporter.markdown(for: meeting))

@@ -23,6 +23,14 @@ nonisolated enum LibraryFormat {
             .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated).locale(locale))
     }
 
+    /// The start of a meeting in its header, "Mon, 30 Nov at 18:00". Like Mail, the year only
+    /// shows when it isn't this one. A style rather than a string so `Text` formats it with the
+    /// view's locale.
+    static func headerDateStyle(for date: Date, now: Date = .now, calendar: Calendar = .current) -> Date.FormatStyle {
+        let style = Date.FormatStyle().weekday(.abbreviated).month(.abbreviated).day().hour().minute()
+        return calendar.isDate(date, equalTo: now, toGranularity: .year) ? style : style.year()
+    }
+
     /// Like `length`, but nil where there is nothing worth showing, so a meeting with no
     /// recorded time doesn't get "0 sec".
     static func optionalLength(_ time: TimeInterval, locale: Locale = .current) -> String? {

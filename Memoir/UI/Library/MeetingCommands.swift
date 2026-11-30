@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Actions that need window-level UI (confirmation, save panel), supplied by `LibraryView`.
 struct MeetingCommands {
+    /// Selects the meeting and focuses its title in the detail column. Titles are only ever
+    /// edited there, so a row's Rename behaves like the Meeting menu's.
     var rename: (Meeting) -> Void = { _ in }
     var export: (Meeting) -> Void = { _ in }
     var reveal: (Meeting) -> Void = { _ in }

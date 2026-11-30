@@ -37,23 +37,19 @@ struct MeetingRow: View {
 
     private var text: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(meeting.title)
-                    .font(.headline)
-                    .lineLimit(1)
+            Text(meeting.title)
+                .font(.headline)
+                .lineLimit(1)
+            HStack(spacing: 4) {
+                Text(details)
+                    .layoutPriority(1)
                 if showsProject, let project = meeting.project {
-                    Spacer(minLength: 0)
-                    Image(systemName: project.symbol)
-                        .font(.caption)
-                        .foregroundStyle(isSelected ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(ProjectGlyphStyle(color: project.color)))
-                        .help(project.name)
-                        .accessibilityLabel("In \(project.name)")
+                    projectLabel(project)
                 }
             }
-            Text(details)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
             if let overview = meeting.summary?.overview, !overview.isEmpty {
                 Text(overview)
                     .font(.subheadline)
@@ -61,6 +57,22 @@ struct MeetingRow: View {
                     .lineLimit(1)
             }
         }
+    }
+
+    /// The name and not just the glyph, which says little without hovering. It sits at the end
+    /// of the details line so the title keeps the full width, and its name truncates before the
+    /// time does.
+    private func projectLabel(_ project: Project) -> some View {
+        HStack(spacing: 4) {
+            Text(verbatim: "\u{00B7}")
+            Image(systemName: project.symbol)
+                // On the selected row it takes the row's own secondary colour, as the text does,
+                // since a project colour can vanish against the selection.
+                .foregroundStyle(isSelected ? AnyShapeStyle(.secondary) : AnyShapeStyle(ProjectGlyphStyle(color: project.color)))
+            Text(project.name)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("In \(project.name)")
     }
 
     private var details: String {
@@ -88,9 +100,10 @@ private struct MeetingActionsModifier: ViewModifier {
             // Onto a project in the sidebar. A custom type, so only those drop targets react.
             .draggable(MeetingDragItem(meetingID: meeting.id))
             .contextMenu {
-                Button("Rename…") { commands.rename(meeting) }
+                // No ellipsis: the title is edited in place, nothing further is asked.
+                Button("Rename") { commands.rename(meeting) }
                 Button("Reveal in Finder") { commands.reveal(meeting) }
-                Button("Export…") { commands.export(meeting) }
+                Button("Export as Markdown…") { commands.export(meeting) }
                 MoveToProjectMenu(meeting: meeting, commands: commands, suggestion: model.suggestedProject(for: meeting).map(ProjectMenuItem.init))
                 Divider()
                 Button("Delete…", role: .destructive) { commands.delete(meeting) }
@@ -108,8 +121,8 @@ private struct MeetingActionsModifier: ViewModifier {
 }
 
 extension EnvironmentValues {
-    /// Under All Meetings each row shows its project's symbol. Inside a project that would
-    /// only repeat the sidebar selection.
+    /// Under All Meetings each row names its project. Inside a project that would only repeat
+    /// the sidebar selection.
     @Entry var showsMeetingProject = false
 }
 

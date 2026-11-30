@@ -13,6 +13,9 @@ struct Services {
     var calendar: any CalendarProviding
     var detector: any MeetingDetecting
     var hints: any MeetingHintPresenting
+    /// Raises the macOS prompt for recording system audio. macOS never tells apps the
+    /// answer, so there is nothing to return.
+    var requestSystemAudioAccess: @MainActor () async -> Void
 }
 
 extension Services {
@@ -26,7 +29,8 @@ extension Services {
             intelligence: InertIntelligence(),
             calendar: InertCalendar(),
             detector: InertDetector(),
-            hints: InertHints()
+            hints: InertHints(),
+            requestSystemAudioAccess: {}
         )
     }
 }

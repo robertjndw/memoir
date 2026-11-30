@@ -3,14 +3,21 @@ import AppKit
 import Observation
 import UserNotifications
 
-/// Privacy permissions the app can read. System audio recording is deliberately absent:
-/// there is no public API to query it, macOS asks the first time a recording starts.
+/// Privacy permissions the app can read, plus the system audio recording request. That one
+/// has no public API to query, so all it tracks is whether this session asked.
 @Observable
 final class Permissions {
     enum Access: Equatable {
         case notDetermined
         case granted
         case denied
+    }
+
+    enum Request: Equatable {
+        case notRequested
+        case requesting
+        /// Says nothing about the answer. If the user answered before, macOS does not ask again.
+        case requested
     }
 
     private(set) var microphone: Access = .notDetermined
@@ -20,16 +27,21 @@ final class Permissions {
     /// EventKit access cannot be told apart as "never asked" versus "denied" through
     /// `CalendarProviding`, so a refused request is remembered for this session.
     private(set) var calendarRefused = false
+    private(set) var systemAudio: Request = .notRequested
 
     @ObservationIgnored private var calendar: (any CalendarProviding)?
+    @ObservationIgnored private var requestSystemAudioAccess: (@MainActor () async -> Void)?
 
     init() {
         refreshMicrophone()
         Task { await refreshNotifications() }
     }
 
-    func bind(calendar: any CalendarProviding) {
+    /// The system audio request comes from `Services` so previews and tests never touch
+    /// real audio hardware.
+    func bind(calendar: any CalendarProviding, systemAudio: (@MainActor () async -> Void)? = nil) {
         self.calendar = calendar
+        requestSystemAudioAccess = systemAudio
         refresh()
     }
 
@@ -73,6 +85,13 @@ final class Permissions {
         let granted = await calendar.requestAccess()
         calendarGranted = granted || calendar.hasAccess
         calendarRefused = !calendarGranted
+    }
+
+    func requestSystemAudio() async {
+        guard let requestSystemAudioAccess, systemAudio != .requesting else { return }
+        systemAudio = .requesting
+        await requestSystemAudioAccess()
+        systemAudio = .requested
     }
 
     // MARK: - System Settings

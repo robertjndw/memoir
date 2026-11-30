@@ -10,7 +10,9 @@ struct TranscriptView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
     @State private var matchPosition = 0
+    @State private var isFindVisible = false
     @FocusState private var findFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isLive: Bool { model.recordingMeetingID == meeting.id }
 
@@ -21,8 +23,13 @@ struct TranscriptView: View {
         } else {
             let matches = TranscriptGrouping.matchingIDs(in: lines, query: query)
             VStack(spacing: 0) {
-                findBar(matches: matches)
-                Divider()
+                if isFindVisible {
+                    VStack(spacing: 0) {
+                        findBar(matches: matches)
+                        Divider()
+                    }
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                }
                 if !isLive {
                     EnhancementStatusBar(meeting: meeting)
                 }
@@ -42,6 +49,9 @@ struct TranscriptView: View {
             // request already set.
             .onChange(of: findRequested, initial: true) { _, requested in
                 guard requested else { return }
+                withAnimation(.smooth(duration: 0.2)) { isFindVisible = true }
+                // Also set from the bar's onAppear: the field does not exist yet on this pass
+                // when the bar was hidden, and focus set before it exists is dropped.
                 findFocused = true
                 findRequested = false
             }
@@ -107,11 +117,12 @@ struct TranscriptView: View {
             TextField("Find in Transcript", text: $query)
                 .textFieldStyle(.plain)
                 .focused($findFocused)
+                .onAppear { findFocused = true }
                 .onSubmit { step(by: 1, count: matches.count) }
                 .onChange(of: query) { matchPosition = 0 }
-                // Escape first clears the search, then gives up the field, like in Safari.
+                // Escape first clears the search, then closes the bar, like in Safari.
                 .onExitCommand {
-                    if query.isEmpty { findFocused = false } else { query = "" }
+                    if query.isEmpty { closeFind() } else { query = "" }
                 }
             if isSearching {
                 Text(matches.isEmpty ? "No matches" : "\(min(matchPosition, matches.count - 1) + 1) of \(matches.count)")
@@ -132,6 +143,9 @@ struct TranscriptView: View {
                 .disabled(matches.isEmpty)
                 .transition(.opacity)
             }
+            Button("Done") { closeFind() }
+                .help("Close Find (Escape)")
+                .accessibilityLabel("Close find bar")
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 16)
@@ -142,6 +156,13 @@ struct TranscriptView: View {
 
     private var isSearching: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Clears the query too, so highlights do not linger once the bar is gone.
+    private func closeFind() {
+        query = ""
+        findFocused = false
+        withAnimation(.smooth(duration: 0.2)) { isFindVisible = false }
     }
 
     private func step(by delta: Int, count: Int) {
@@ -168,6 +189,14 @@ struct TranscriptView: View {
 #Preview("Transcript") {
     @Previewable @State var model = AppModel.preview(samples: true)
     TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false))
+        .environment(model)
+        .modelContainer(model.container)
+        .frame(width: 720, height: 480)
+}
+
+#Preview("Find open") {
+    @Previewable @State var model = AppModel.preview(samples: true)
+    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(true))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)

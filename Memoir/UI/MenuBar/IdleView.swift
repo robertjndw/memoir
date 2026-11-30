@@ -15,42 +15,86 @@ struct IdleView: View {
         return model.meeting(with: last.meetingID)
     }
 
+    // The animations for these states live on MenuBarView, so the footer moves with the rows
+    // instead of jumping while they slide.
     var body: some View {
+        let finished = justRecorded
+        let upcoming = model.upcomingMeeting
+        let canAsk = model.intelligenceAvailability == .available
+
         VStack(alignment: .leading, spacing: 12) {
-            if let meeting = justRecorded {
-                JustRecordedCard(meeting: meeting)
+            if let finished {
+                JustRecordedCard(meeting: finished)
                     .transition(.blurReplace)
             }
 
-            Button {
-                Task { await model.startRecording() }
-            } label: {
-                Label("Start Recording", systemImage: "record.circle")
-                    .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.glassProminent)
-            .tint(.red)
-            .controlSize(.large)
-            .keyboardShortcut(.defaultAction)
-            .accessibilityLabel("Start recording")
-
-            if let upcoming = model.upcomingMeeting {
+            // Exactly one red prominent button at a time, and it owns Return: recording the
+            // event that is about to start is the likelier intent, so it wins over a blank one.
+            if let upcoming {
                 VStack(alignment: .leading, spacing: 6) {
                     MenuSectionHeader("Up Next")
                     UpNextCard(event: upcoming)
                 }
                 .transition(.blurReplace)
+            } else {
+                startButton
+                    .transition(.blurReplace)
             }
 
-            if model.intelligenceAvailability == .available {
-                AskMemoirRow()
+            if upcoming != nil || canAsk {
+                VStack(alignment: .leading, spacing: 0) {
+                    if upcoming != nil {
+                        StartRecordingRow()
+                            .transition(.blurReplace)
+                    }
+                    if canAsk {
+                        AskMemoirRow()
+                    }
+                }
             }
 
-            RecentMeetings()
+            // Both cards already make a tall menu, so Recent gives up a row. It is also the part
+            // that yields when the screen is too short for everything (see MenuHeightLimit).
+            RecentMeetings(limit: finished != nil && upcoming != nil ? 2 : 3)
+                .layoutPriority(-1)
         }
-        .animation(.smooth(duration: 0.3), value: model.lastRecording)
-        .animation(.smooth(duration: 0.3), value: model.upcomingMeeting)
+    }
+
+    private var startButton: some View {
+        Button {
+            Task { await model.startRecording() }
+        } label: {
+            Label("Start Recording", systemImage: "record.circle")
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glassProminent)
+        .tint(.red)
+        .controlSize(.large)
+        .keyboardShortcut(.defaultAction)
+        .accessibilityLabel("Start recording")
+    }
+}
+
+/// The quiet way to start a recording while the Up Next card holds the prominent one.
+private struct StartRecordingRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            Task { await model.startRecording() }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "record.circle")
+                    .foregroundStyle(.red)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                Text("Start Recording")
+                Spacer()
+            }
+        }
+        .buttonStyle(MenuRowStyle())
+        .accessibilityLabel("Start recording")
     }
 }
 
@@ -144,8 +188,6 @@ struct JustRecordedCard: View {
         }
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.15), value: isHovered)
-        .animation(.smooth(duration: 0.35), value: isSummarizing)
-        .animation(.smooth(duration: 0.25), value: meeting.suggestedProjectID)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Recording saved: \(meeting.title)")
     }
@@ -229,6 +271,7 @@ struct UpNextCard: View {
                 }
                 .buttonStyle(.glassProminent)
                 .tint(.red)
+                .keyboardShortcut(.defaultAction)
                 .accessibilityHint("Starts recording now, titled after this event")
             }
         }
@@ -278,11 +321,16 @@ struct AskMemoirRow: View {
                 row.transition(.blurReplace)
             }
         }
-        .animation(.smooth(duration: 0.3), value: isAsking)
+    }
+
+    /// An explicit transaction rather than `.animation(_:value:)` on this row, which would
+    /// animate only the row while Recent and the footer below it jump to their new places.
+    private func setAsking(_ asking: Bool) {
+        withAnimation(.smooth(duration: 0.3)) { isAsking = asking }
     }
 
     private var row: some View {
-        Button { isAsking = true } label: {
+        Button { setAsking(true) } label: {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
                     .foregroundStyle(IntelligencePalette.linear)
@@ -319,7 +367,7 @@ struct AskMemoirRow: View {
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .onSubmit(submit)
-                .onExitCommand { isAsking = false }
+                .onExitCommand { setAsking(false) }
             Button(action: submit) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title3)
@@ -338,7 +386,7 @@ struct AskMemoirRow: View {
         .onAppear { focused = true }
         .onChange(of: focused) { _, focused in
             // Collapse again when an empty field loses focus.
-            if !focused, question.isEmpty { isAsking = false }
+            if !focused, question.isEmpty { setAsking(false) }
         }
     }
 
@@ -354,7 +402,7 @@ struct AskMemoirRow: View {
         guard canSubmit else { return }
         model.ask(question)
         question = ""
-        isAsking = false
+        setAsking(false)
     }
 }
 
@@ -363,8 +411,11 @@ struct AskMemoirRow: View {
 struct RecentMeetings: View {
     @Environment(AppModel.self) private var model
     @Query private var meetings: [Meeting]
+    private let limit: Int
 
-    init() {
+    /// The fetch leaves room for the meeting `shown` skips, so `limit` can be at most 3.
+    init(limit: Int = 3) {
+        self.limit = min(limit, 3)
         var descriptor = FetchDescriptor<Meeting>(sortBy: [SortDescriptor(\.startDate, order: .reverse)])
         descriptor.fetchLimit = 4
         _meetings = Query(descriptor)
@@ -372,7 +423,7 @@ struct RecentMeetings: View {
 
     /// Skips the meeting in the just-recorded card and the one being recorded.
     private var shown: [Meeting] {
-        meetings.filter { $0.id != model.lastRecording?.meetingID && $0.id != model.recordingMeetingID }.prefix(3).map { $0 }
+        meetings.filter { $0.id != model.lastRecording?.meetingID && $0.id != model.recordingMeetingID }.prefix(limit).map { $0 }
     }
 
     var body: some View {
@@ -405,18 +456,30 @@ struct RecentMeetings: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
             } else {
-                VStack(spacing: 0) {
-                    ForEach(shown) { meeting in
-                        RecentRow(
-                            title: meeting.title,
-                            bundleID: meeting.sourceAppBundleID,
-                            date: meeting.startDate,
-                            duration: meeting.duration,
-                            hasSummary: meeting.summary != nil
-                        ) {
-                            model.openLibrary(selecting: meeting.id)
-                        }
-                    }
+                // Only gets a height to fit into when the menu is capped at the screen's height
+                // (MenuHeightLimit). Otherwise the first variant always wins. The header and Show
+                // All stay even with no rows left, so the Library is still one click away.
+                ViewThatFits(in: .vertical) {
+                    rows(shown)
+                    rows(Array(shown.prefix(2)))
+                    rows(Array(shown.prefix(1)))
+                    Color.clear.frame(height: 0)
+                }
+            }
+        }
+    }
+
+    private func rows(_ meetings: [Meeting]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(meetings) { meeting in
+                RecentRow(
+                    title: meeting.title,
+                    bundleID: meeting.sourceAppBundleID,
+                    date: meeting.startDate,
+                    duration: meeting.duration,
+                    hasSummary: meeting.summary != nil
+                ) {
+                    model.openLibrary(selecting: meeting.id)
                 }
             }
         }
@@ -474,6 +537,13 @@ private extension CalendarMeeting {
         attendees: ["Maya Chen", "Jonas Weber", "Ana Ortiz", "Ben Lee"],
         joinURL: URL(string: "facetime://maya@example.com")
     )
+}
+
+#Preview("Idle, nothing up next") {
+    @Previewable @State var model = AppModel.preview(hasCompletedOnboarding: true, samples: true)
+    MenuBarView()
+        .environment(model)
+        .modelContainer(model.container)
 }
 
 #Preview("Idle with meetings") {

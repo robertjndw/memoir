@@ -138,6 +138,18 @@ struct LibraryLogicTests {
         #expect(LibraryFormat.optionalLength(65 * 60, locale: en) != LibraryFormat.optionalLength(65, locale: en))
     }
 
+    @Test func headerDateOnlyShowsAnotherYear() throws {
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 12)))
+        let thisYear = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 2, hour: 12)))
+        let lastYear = try #require(calendar.date(from: DateComponents(year: 2025, month: 3, day: 2, hour: 12)))
+        func header(_ date: Date) -> String {
+            date.formatted(LibraryFormat.headerDateStyle(for: date, now: now, calendar: calendar).locale(Locale(identifier: "en_GB")))
+        }
+        #expect(!header(thisYear).contains("2026"))
+        #expect(header(thisYear).contains("Mar"))
+        #expect(header(lastYear).contains("2025"))
+    }
+
     #if DEBUG
     @Test func seekingToTheEndDoesNotStartPlayback() {
         let playback = PlaybackController.preview(at: 0, of: 60)
