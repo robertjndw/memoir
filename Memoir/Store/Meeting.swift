@@ -111,7 +111,7 @@ final class Meeting {
         return segments
             .map { segment in
                 var line = segment.line
-                line.name = line.voice.flatMap { names[$0] }
+                line.name = line.speaker == .me ? nil : line.voice.flatMap { names[$0] }
                 return line
             }
             .sorted { ($0.start, $0.end) < ($1.start, $1.end) }

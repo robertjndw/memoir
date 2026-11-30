@@ -34,14 +34,15 @@ nonisolated struct TranscriptLine: Sendable, Identifiable, Hashable {
     var end: TimeInterval
     var text: String
     /// Which person this is, numbered from 1 in the order they first speak, across `.others`
-    /// and `.unknown` alike. Nil for the user's own lines and for transcripts whose speakers were
-    /// never identified.
+    /// and `.unknown` alike. Nil when speakers were never identified, and for the user's own
+    /// lines. A voice the user picked as their own keeps its number so that can be undone.
     var voice: Int?
     /// The name the user gave this voice. Not stored per line: the store fills it in on read.
     var name: String?
 
     /// What to call the speaker of this line anywhere it is shown or handed to a model.
     var label: String {
+        if speaker == .me { return speaker.label }
         if let name, !name.isEmpty { return name }
         if let voice { return "Speaker \(voice)" }
         return speaker.label

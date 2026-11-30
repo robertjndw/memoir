@@ -800,6 +800,26 @@ final class AppModel {
         contentChanged(in: meeting.id)
     }
 
+    /// Whether a numbered voice can be picked as the user. Only when the recording could not
+    /// tell who that is, as in a meeting around one microphone.
+    func canPickUser(in meeting: Meeting) -> Bool {
+        !meeting.segments.contains { $0.speaker == .me }
+    }
+
+    /// Makes a numbered voice the user, or gives it its number back. The lines keep their voice
+    /// either way, which is what lets the choice be undone.
+    func setUser(_ isUser: Bool, voice: Int, in meeting: Meeting) {
+        let from: Speaker = isUser ? .unknown : .me
+        let to: Speaker = isUser ? .me : .unknown
+        let segments = meeting.segments.filter { $0.voiceIndex == voice && $0.speaker == from }
+        guard !segments.isEmpty, !isUser || canPickUser(in: meeting) else { return }
+        for segment in segments {
+            segment.speakerRaw = to.rawValue
+        }
+        try? context.save()
+        contentChanged(in: meeting.id)
+    }
+
     func dismissEnhancementError(for meetingID: UUID) {
         enhancementErrors[meetingID] = nil
     }
