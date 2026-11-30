@@ -67,6 +67,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     #endif
 
+    // Launching the app again from Finder or Spotlight while it runs ends up here. There's no
+    // Dock icon to click, so treat it like one.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows {
+            AppModel.shared.openLibrary()
+        }
+        return true
+    }
+
     // Every way of quitting ends up here: the menu bar window, the Dock, the app menu, an
     // update relaunch and logging out. Quitting mid-recording would drop the audio mix and the
     // tail of the transcript, so the recording is finalized first.
