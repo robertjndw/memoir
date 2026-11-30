@@ -213,8 +213,8 @@ struct OnboardingView: View {
                     .formStyle(.grouped)
                     .scrollDisabled(true)
                     .fixedSize(horizontal: false, vertical: true)
-                    // The form brings its own margins, and StepLayout centers text, which a
-                    // form with labels on the left and values on the right must not inherit.
+                    // The form has its own margins. StepLayout centers text, which would
+                    // center the form's labels and values too.
                     .padding(.horizontal, -20)
                     .multilineTextAlignment(.leading)
 
@@ -277,8 +277,8 @@ struct OnboardingView: View {
         }
     }
 
-    /// What the Apple Intelligence choice says. While it is the selected model its state is
-    /// known, so a Mac that cannot use it says so here instead of on the last step.
+    /// Detail text of the Apple Intelligence card. Its state is only known while it is the
+    /// selected model, so that is when a Mac that cannot use it says so.
     private var appleIntelligenceLine: String {
         guard model.settings.intelligenceProvider == .appleIntelligence else {
             return "Runs on this Mac. Nothing is sent anywhere."
@@ -286,7 +286,7 @@ struct OnboardingView: View {
         return switch model.intelligenceAvailability {
         case .deviceNotEligible: "Not supported on this Mac."
         case .appleIntelligenceNotEnabled: "Runs on this Mac. Turn on Apple Intelligence in System Settings to use it."
-        case .modelNotReady: "Runs on this Mac. Still getting ready, summaries will work once it finishes."
+        case .modelNotReady: "Runs on this Mac. It is still getting ready, and summaries will work once it finishes."
         case .available, .turnedOff, .notConfigured: "Runs on this Mac. Nothing is sent anywhere."
         }
     }
