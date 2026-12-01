@@ -12,7 +12,8 @@ extension Services {
             intelligence: IntelligenceRouter(),
             calendar: calendar,
             detector: MeetingDetector(calendar: calendar),
-            hints: MeetingHintRouter()
+            hints: MeetingHintRouter(),
+            requestSystemAudioAccess: { await SystemAudioTap.requestAccess() }
         )
     }
 }

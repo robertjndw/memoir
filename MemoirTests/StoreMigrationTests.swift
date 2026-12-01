@@ -88,6 +88,116 @@ enum SchemaAlpha5 {
     }
 }
 
+/// The models as the projects release shipped them: the schema before a project could carry
+/// summary instructions (`summaryInstructionsData`). Frozen for the same reason as
+/// `SchemaAlpha5`, and kept as nested classes for the same entity names.
+enum SchemaProjects {
+    @Model
+    final class Meeting {
+        @Attribute(.unique) var id: UUID
+        var title: String
+        var hasCustomTitle: Bool
+        var startDate: Date
+        var duration: TimeInterval
+        var statusRaw: String
+        var sourceAppName: String?
+        var sourceAppBundleID: String?
+        var calendarEventID: String?
+        var attendees: [String]
+        var localeIdentifier: String
+        var hasAudio: Bool
+        var summaryData: Data?
+        var mutedRangesData: Data?
+        var completedActionItems: [String] = []
+        var speakerNamesData: Data?
+        var project: Project?
+        var suggestedProjectID: UUID?
+        var suggestionReasonRaw: String?
+        var declinedProjectIDsData: Data?
+
+        @Relationship(deleteRule: .cascade, inverse: \TranscriptSegment.meeting)
+        var segments: [TranscriptSegment] = []
+        @Relationship(deleteRule: .cascade, inverse: \ChatMessage.meeting)
+        var messages: [ChatMessage] = []
+
+        init(id: UUID, title: String, startDate: Date) {
+            self.id = id
+            self.title = title
+            hasCustomTitle = false
+            self.startDate = startDate
+            duration = 0
+            statusRaw = "ready"
+            attendees = []
+            localeIdentifier = "en_US"
+            hasAudio = false
+        }
+    }
+
+    @Model
+    final class TranscriptSegment {
+        var id: UUID
+        var speakerRaw: String
+        var start: TimeInterval
+        var end: TimeInterval
+        var text: String
+        var voiceIndex: Int?
+        var meeting: Meeting?
+
+        init(id: UUID, speakerRaw: String, start: TimeInterval, end: TimeInterval, text: String) {
+            self.id = id
+            self.speakerRaw = speakerRaw
+            self.start = start
+            self.end = end
+            self.text = text
+        }
+    }
+
+    @Model
+    final class ChatMessage {
+        var id: UUID
+        var roleRaw: String
+        var text: String
+        var date: Date
+        var meeting: Meeting?
+        var project: Project?
+
+        init(roleRaw: String, text: String, date: Date) {
+            id = UUID()
+            self.roleRaw = roleRaw
+            self.text = text
+            self.date = date
+        }
+    }
+
+    @Model
+    final class Project {
+        @Attribute(.unique) var id: UUID
+        var name: String
+        var colorRaw: String
+        var symbol: String
+        var createdAt: Date
+        var sortIndex: Int
+
+        @Relationship(deleteRule: .nullify, inverse: \Meeting.project)
+        var meetings: [Meeting] = []
+        @Relationship(deleteRule: .cascade, inverse: \ChatMessage.project)
+        var messages: [ChatMessage] = []
+
+        init(id: UUID, name: String, colorRaw: String, symbol: String, createdAt: Date) {
+            self.id = id
+            self.name = name
+            self.colorRaw = colorRaw
+            self.symbol = symbol
+            self.createdAt = createdAt
+            sortIndex = 0
+        }
+    }
+
+    static var schema: Schema {
+        Schema([Meeting.self, TranscriptSegment.self, ChatMessage.self, Project.self])
+    }
+}
+
 @MainActor
 @Suite struct StoreMigrationTests {
     private let meetingID = UUID()
@@ -172,6 +282,46 @@ enum SchemaAlpha5 {
         #expect(stored.declinedProjectIDs.count == 1)
         let library = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.meeting == nil && $0.project == nil })
         #expect(try reread.fetch(library).map(\.text) == ["Across all meetings?"])
+    }
+
+    @Test func projectStoreWithoutSummaryInstructionsOpensWithTheCurrentSchema() throws {
+        let folder = URL.temporaryDirectory.appending(path: "MemoirMigration-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Memoir.store")
+        let projectID = UUID()
+
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        do {
+            let schema = SchemaProjects.schema
+            let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url)])
+            let context = ModelContext(container)
+            let project = SchemaProjects.Project(id: projectID, name: "Apollo", colorRaw: "green", symbol: "folder", createdAt: startDate)
+            context.insert(project)
+            let meeting = SchemaProjects.Meeting(id: meetingID, title: "Kickoff", startDate: startDate)
+            meeting.summaryData = try JSONEncoder().encode(summary)
+            context.insert(meeting)
+            meeting.project = project
+            try context.save()
+        }
+
+        let container = try ModelContainer.memoir(at: url)
+        let context = container.mainContext
+        let project = try #require(try context.fetch(FetchDescriptor<Project>()).first)
+        #expect(project.id == projectID)
+        #expect(project.name == "Apollo")
+        #expect(project.summaryInstructionsData == nil)
+        #expect(project.summaryInstructions == nil)
+        #expect(project.meetings.map(\.id) == [meetingID])
+        // The summary stored without a document reads as before.
+        #expect(project.meetings.first?.summary == summary)
+        #expect(project.meetings.first?.summary?.document == nil)
+
+        let instructions = SummaryInstructions(guidance: "Risks first.", usesTemplate: true, template: "## Risks")
+        project.summaryInstructions = instructions
+        try context.save()
+
+        let reread = ModelContext(container)
+        #expect(try reread.fetch(FetchDescriptor<Project>()).first?.summaryInstructions == instructions)
     }
 
     /// Writes one meeting with a transcript and both kinds of chat. The container is gone when

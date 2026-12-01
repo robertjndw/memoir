@@ -66,6 +66,10 @@ nonisolated struct Summarizer: Sendable {
         }
     }
 
+    /// A template turns the summary into a document in the user's format.
+    private var asDocument: Bool { request.instructions.activeTemplate != nil }
+    private var summaryKind: GenerationKind { asDocument ? .documentSummary : .summary }
+
     func run() async throws -> MeetingSummary {
         let lines = request.lines.filter {
             !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -73,15 +77,15 @@ nonisolated struct Summarizer: Sendable {
         guard !lines.isEmpty else { throw IntelligenceError.emptyTranscript }
 
         let language = Prompts.languageName(for: request.locale)
-        let summaryInstructions = Prompts.summaryInstructions(language: language)
-        let condenseInstructions = Prompts.condenseInstructions(language: language)
+        let summaryInstructions = Prompts.summaryInstructions(language: language, custom: request.instructions)
+        let condenseInstructions = Prompts.condenseInstructions(language: language, custom: request.instructions)
         let context = Prompts.meetingContext(date: request.date, attendees: request.attendees)
 
         let othersName = Prompts.otherSpeakerName(attendees: request.attendees)
         let rendered = lines.map { TranscriptFormat.render($0, othersName: othersName) }
         var budget = await backend.budget(sample: String(rendered.prefix(150).joined(separator: "\n").prefix(6000)))
         if let contextSizeOverride { budget.contextSize = contextSizeOverride }
-        let summaryOverhead = await backend.overhead(.summary, instructions: summaryInstructions + context, budget: budget)
+        let summaryOverhead = await backend.overhead(summaryKind, instructions: summaryInstructions + context, budget: budget)
         let condenseOverhead = await backend.overhead(.condense, instructions: condenseInstructions, budget: budget)
         let estimator = budget.estimator
 
@@ -145,13 +149,27 @@ nonisolated struct Summarizer: Sendable {
         instructions: String,
         maximumTokens: Int
     ) async throws -> MeetingSummary {
-        let prompt = Prompts.summaryPrompt(material: material, isNotes: isNotes, context: context)
+        let asDocument = asDocument
+        let prompt = Prompts.summaryPrompt(material: material, isNotes: isNotes, context: context, asDocument: asDocument)
         let emit = emit
-        return try await Self.withTransientRetry {
-            try await backend.summarize(instructions: instructions, prompt: prompt, maximumTokens: maximumTokens) {
-                emit(.partial($0))
+        let template = request.instructions.activeTemplate
+        let summary = try await Self.withTransientRetry {
+            try await backend.summarize(
+                instructions: instructions, prompt: prompt, maximumTokens: maximumTokens, asDocument: asDocument
+            ) {
+                emit(.partial(Self.withSectionSymbols($0, from: template)))
             }
         }
+        return Self.withSectionSymbols(summary, from: template)
+    }
+
+    /// The model writes plain headings. The symbols of the template's sections go back on
+    /// here, on partial results too, so they are there while the summary streams in.
+    private static func withSectionSymbols(_ summary: MeetingSummary, from template: String?) -> MeetingSummary {
+        guard let template, let document = summary.document else { return summary }
+        var summary = summary
+        summary.document = SectionSymbol.applying(template: template, to: document)
+        return summary
     }
 
     /// Condenses one part into note lines. A part that overflows the context is split in half

@@ -15,21 +15,21 @@ struct SummaryContent: View {
                     .transition(.blurReplace)
             }
             if !summary.keyPoints.isEmpty {
-                section("Key Points", symbol: "list.bullet.circle.fill", color: .blue) {
+                section("Key Points", symbol: "list.bullet.circle.fill") {
                     ForEach(Array(summary.keyPoints.enumerated()), id: \.offset) { _, point in
                         row(marker: "circle.fill") { Text(point) }
                     }
                 }
             }
             if !summary.decisions.isEmpty {
-                section("Decisions", symbol: "checkmark.seal.fill", color: .green) {
+                section("Decisions", symbol: "checkmark.seal.fill") {
                     ForEach(Array(summary.decisions.enumerated()), id: \.offset) { _, decision in
                         row(marker: "arrow.turn.down.right") { Text(decision) }
                     }
                 }
             }
             if !summary.actionItems.isEmpty {
-                section("Action Items", symbol: "checklist", color: .orange) {
+                section("Action Items", symbol: "checklist") {
                     ForEach(Array(summary.actionItems.enumerated()), id: \.offset) { _, item in
                         ActionItemRow(
                             item: item,
@@ -40,6 +40,10 @@ struct SummaryContent: View {
                     }
                 }
             }
+            if let document = summary.document, !document.isEmpty {
+                SummaryDocumentView(markdown: document)
+                    .transition(.blurReplace)
+            }
         }
         .textSelection(.enabled)
         // Only structural growth animates, so streamed text does not re-animate per update.
@@ -47,19 +51,20 @@ struct SummaryContent: View {
     }
 
     private var structure: [Int] {
-        [summary.overview.isEmpty ? 0 : 1, summary.keyPoints.count, summary.decisions.count, summary.actionItems.count]
+        [summary.overview.isEmpty ? 0 : 1, summary.keyPoints.count, summary.decisions.count, summary.actionItems.count,
+         (summary.document ?? "").isEmpty ? 0 : 1]
     }
 
     private func section(
         _ title: LocalizedStringKey,
         symbol: String,
-        color: Color,
         @ViewBuilder content: () -> some View
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: symbol)
-                    .foregroundStyle(color)
+                    // Monochrome so the gradient on the overview card is the only colour that means generated.
+                    .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 Text(title)
             }
@@ -202,7 +207,15 @@ extension MeetingSummary {
             }
             blocks.append("## Action Items\n" + lines.joined(separator: "\n"))
         }
+        if let document = plainDocument, !document.isEmpty { blocks.append(document) }
         return blocks.joined(separator: "\n\n")
+    }
+
+    /// One level down, for a document that goes under a heading of its own in an export.
+    nonisolated static func demotingHeadings(in markdown: String) -> String {
+        markdown.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            line.prefixMatch(of: /#{1,5}\s/) != nil ? "#" + line : String(line)
+        }.joined(separator: "\n")
     }
 }
 

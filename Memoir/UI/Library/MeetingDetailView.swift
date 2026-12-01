@@ -17,7 +17,11 @@ struct MeetingDetailView: View {
     @State private var namingRequested = false
     @State private var isProjectPickerPresented = false
     @FocusState private var titleFocused: Bool
+    /// Set by the library when Rename was chosen on a row. The row's meeting may only just have
+    /// been selected, so this view can be brand new and the title is focused once it is up.
+    @Binding private var pendingRenameID: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.calendar) private var calendar
 
     enum Tab: String, CaseIterable, Identifiable {
         case summary = "Summary"
@@ -35,8 +39,9 @@ struct MeetingDetailView: View {
     }
 
     /// `initialTab` overrides the default, which is the live transcript while recording.
-    init(meeting: Meeting, initialTab: Tab? = nil) {
+    init(meeting: Meeting, initialTab: Tab? = nil, pendingRename: Binding<UUID?> = .constant(nil)) {
         self.meeting = meeting
+        _pendingRenameID = pendingRename
         _titleDraft = State(initialValue: meeting.title)
         _titleBaseline = State(initialValue: meeting.title)
         // Decided here rather than in `.task` so the first frame already shows the right tab.
@@ -115,6 +120,14 @@ struct MeetingDetailView: View {
                 playback.load(url: url, fallbackDuration: meeting.duration)
             }
         }
+        // A task rather than onChange so it also runs when the view first appears, by which time
+        // the field is in the window and can take focus.
+        .task(id: pendingRenameID) {
+            guard pendingRenameID == meeting.id else { return }
+            titleFocused = true
+            // Cleared so selecting this meeting again later doesn't start another rename.
+            pendingRenameID = nil
+        }
         .onChange(of: meeting.title) { _, title in
             // An untouched draft follows the title even while focused, or leaving the field
             // would write the old title back over a generated one.
@@ -156,7 +169,7 @@ struct MeetingDetailView: View {
                             .symbolEffect(.pulse, isActive: !reduceMotion)
                             .transition(.opacity)
                     }
-                    Text(meeting.startDate, format: .dateTime.weekday(.wide).month(.wide).day().year().hour().minute())
+                    Text(meeting.startDate, format: LibraryFormat.headerDateStyle(for: meeting.startDate, calendar: calendar))
                     if !isRecording, meeting.duration > 0 {
                         Text("\u{00B7} \(LibraryFormat.length(meeting.duration))")
                             .transition(.opacity)
@@ -166,20 +179,10 @@ struct MeetingDetailView: View {
                     }
                 }
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
                 .animation(.smooth(duration: 0.25), value: isRecording)
-                if !meeting.attendees.isEmpty {
-                    HStack(spacing: 8) {
-                        AvatarStack(names: meeting.attendees, size: 20)
-                        Text(meeting.attendees.formatted(.list(type: .and, width: .narrow)))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .padding(.top, 4)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Attendees: \(meeting.attendees.formatted(.list(type: .and)))")
-                }
-                ProjectChip(meeting: meeting, isPickerPresented: $isProjectPickerPresented)
-                    .padding(.top, 4)
+                attendeesAndProject
+                    .padding(.top, 2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if isRecording {
@@ -193,6 +196,28 @@ struct MeetingDetailView: View {
         .padding(.top, 16)
         .padding(.bottom, 14)
         .animation(.smooth(duration: 0.3), value: isRecording)
+    }
+
+    /// One line for who was there and where the meeting is filed, so the header stays short on
+    /// every tab. The chip wins the space: it is a control, and the names are also in the
+    /// transcript, so they are what truncates.
+    private var attendeesAndProject: some View {
+        HStack(spacing: 10) {
+            if !meeting.attendees.isEmpty {
+                HStack(spacing: 8) {
+                    AvatarStack(names: meeting.attendees, size: 20)
+                    Text(meeting.attendees.formatted(.list(type: .and, width: .narrow)))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                // The tooltip has the full list when the names are cut off.
+                .help(meeting.attendees.formatted(.list(type: .and)))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Attendees: \(meeting.attendees.formatted(.list(type: .and)))")
+            }
+            ProjectChip(meeting: meeting, isPickerPresented: $isProjectPickerPresented)
+                .layoutPriority(1)
+        }
     }
 
     private func commitTitle() {

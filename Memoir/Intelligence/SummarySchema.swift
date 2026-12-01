@@ -32,7 +32,29 @@ nonisolated struct GeneratedActionItem {
     var owner: String?
 }
 
+/// The summary when the user gave a format of their own. The overview and title stay, since
+/// the meeting list, search and project suggestions work from them whatever the format is.
+@Generable(description: "A faithful summary of one meeting, written up in the user's format")
+nonisolated struct GeneratedDocumentSummary {
+    @Guide(description: "Two to four short sentences naming the main subject and the most important outcomes. Do not list every topic. Only facts from the transcript. Do not describe the meeting itself, for example 'the meeting ended with a recap'.")
+    var overview: String
+
+    @Guide(description: "A short, specific title of three to eight words naming the main topic, for example 'Q3 launch timeline review'. Not a generic title like 'Team meeting'.")
+    var title: String
+
+    @Guide(description: "The meeting written up in the format from the instructions, as Markdown. Every heading of the format, in order, each on its own line, with the content for it underneath.")
+    var document: String
+}
+
 nonisolated extension MeetingSummary {
+    init(_ generated: GeneratedDocumentSummary) {
+        self = .cleaned(title: generated.title, overview: generated.overview, document: generated.document)
+    }
+
+    init(_ partial: GeneratedDocumentSummary.PartiallyGenerated) {
+        self = .cleaned(title: partial.title ?? "", overview: partial.overview ?? "", document: partial.document)
+    }
+
     init(_ generated: GeneratedSummary) {
         self = .cleaned(
             title: generated.title,
@@ -57,9 +79,10 @@ nonisolated extension MeetingSummary {
     static func cleaned(
         title: String,
         overview: String,
-        keyPoints: [String],
-        decisions: [String],
-        actionItems: [(task: String, owner: String?)]
+        keyPoints: [String] = [],
+        decisions: [String] = [],
+        actionItems: [(task: String, owner: String?)] = [],
+        document: String? = nil
     ) -> MeetingSummary {
         MeetingSummary(
             title: clean(title),
@@ -70,8 +93,35 @@ nonisolated extension MeetingSummary {
                 let task = clean(item.task)
                 guard !task.isEmpty else { return nil }
                 return ActionItem(task: task, owner: cleanOwner(item.owner))
-            }
+            },
+            document: document.flatMap(cleanDocument)
         )
+    }
+
+    /// Line breaks carry the structure here, so lines are only trimmed at their end. Models
+    /// like to wrap the document, in a Markdown code fence or in the `<<< >>>` they saw
+    /// around the transcript, and either would show up as literal characters.
+    private static func cleanDocument(_ text: String) -> String? {
+        var lines = text.replacing("\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { String($0.replacing(/\s+$/, with: "")) }
+        func isBlank(_ line: String) -> Bool { line.allSatisfy(\.isWhitespace) }
+        func isFence(_ line: String) -> Bool {
+            line.trimmingCharacters(in: .whitespaces).wholeMatch(of: /[<>]{2,}/) != nil
+        }
+        func trimEdges(dropping drop: (String) -> Bool) {
+            while let first = lines.first, isBlank(first) || drop(first) { lines.removeFirst() }
+            while let last = lines.last, isBlank(last) || drop(last) { lines.removeLast() }
+        }
+        trimEdges(dropping: isFence)
+        // A closing code fence only goes together with an opening one. On its own it ends a
+        // code block inside the document.
+        if lines.count > 1, lines[0].hasPrefix("```") {
+            lines.removeFirst()
+            if lines.last?.trimmingCharacters(in: .whitespaces) == "```" { lines.removeLast() }
+            trimEdges(dropping: isFence)
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     private static func clean(_ text: String) -> String {

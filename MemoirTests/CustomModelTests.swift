@@ -295,10 +295,15 @@ private nonisolated let summaryJSON = """
 // MARK: - Against the canned server
 
 @Suite struct CustomModelServerTests {
-    private func summarize(_ router: IntelligenceRouter, lines: [TranscriptLine]? = nil) async throws -> (MeetingSummary?, [MeetingSummary]) {
+    private func summarize(
+        _ router: IntelligenceRouter,
+        lines: [TranscriptLine]? = nil,
+        instructions: SummaryInstructions = SummaryInstructions()
+    ) async throws -> (MeetingSummary?, [MeetingSummary]) {
         let request = SummaryRequest(
             lines: lines ?? IntelligenceFixtures.lines(IntelligenceFixtures.releaseMeeting),
-            attendees: ["Priya"], date: .now, locale: Locale(identifier: "en_US")
+            attendees: ["Priya"], date: .now, locale: Locale(identifier: "en_US"),
+            instructions: instructions
         )
         var finished: MeetingSummary?
         var drafts: [MeetingSummary] = []
@@ -335,6 +340,74 @@ private nonisolated let summaryJSON = """
         #expect(sent[0]["format"] == "yes")
         #expect(sent[0]["authorization"] == "Bearer secret")
         #expect(sent[0]["lastContent"]?.contains("May 13th") == true)
+    }
+
+    private nonisolated static let templateReply = #"""
+        {"overview": "The launch moves to May 13.", "title": "Release plan", "document": "```markdown\n## Topics\nThe Android crash moves the launch.\n\n## Decisions\n- Launch on May 13\n```"}
+        """#
+
+    @Test func aTemplateIsSentAndTheDocumentComesBack() async throws {
+        let systems = Mutex<[String]>([])
+        let url = StubServer.start { _, body in
+            systems.withLock { $0.append(Wire.messages(body).first?["content"] as? String ?? "") }
+            return Wire.stream(Self.templateReply, chunk: 5)
+        }
+        let instructions = SummaryInstructions(guidance: "Keep it short.", usesTemplate: true, template: "## Topics\n## Decisions")
+        let (summary, drafts) = try await summarize(router(url), instructions: instructions)
+
+        let sent = try #require(systems.withLock { $0 }.first)
+        #expect(sent.contains("## Topics\n## Decisions"))
+        #expect(sent.contains("Keep it short."))
+        #expect(sent.hasSuffix(Prompts.documentJSONFormat))
+        #expect(!sent.contains(Prompts.summaryJSONFormat))
+
+        // The fence around the document and the escaped line breaks are gone.
+        let document = "## Topics\nThe Android crash moves the launch.\n\n## Decisions\n- Launch on May 13"
+        #expect(summary?.document == document)
+        #expect(summary?.title == "Release plan")
+        #expect(summary?.keyPoints.isEmpty == true)
+
+        // The document was shown while it was written.
+        let streamed = drafts.compactMap(\.document)
+        #expect(streamed.count > 2)
+        #expect(drafts.last == summary)
+        #expect(streamed.first != document)
+    }
+
+    @Test func withoutATemplateTheStandardFormatIsSent() async throws {
+        let systems = Mutex<[String]>([])
+        let url = StubServer.start { _, body in
+            systems.withLock { $0.append(Wire.messages(body).first?["content"] as? String ?? "") }
+            return Wire.stream(summaryJSON)
+        }
+        // A template that is switched off stays out of the request.
+        let instructions = SummaryInstructions(guidance: "", usesTemplate: false, template: "## Topics")
+        let (summary, _) = try await summarize(router(url), instructions: instructions)
+        let sent = try #require(systems.withLock { $0 }.first)
+        #expect(sent.hasSuffix(Prompts.summaryJSONFormat))
+        #expect(!sent.contains("## Topics"))
+        #expect(summary?.document == nil)
+    }
+
+    @Test func longMeetingsAreCondensedWithTheTemplateInMind() async throws {
+        let systems = Mutex<[String]>([])
+        let url = StubServer.start { _, body in
+            let system = Wire.messages(body).first?["content"] as? String ?? ""
+            systems.withLock { $0.append(system) }
+            return system.contains("You take notes")
+                ? Wire.stream("- [00:10] Decision: launch on May 13")
+                : Wire.stream(Self.templateReply)
+        }
+        let instructions = SummaryInstructions(usesTemplate: true, template: "## Risks")
+        let (summary, _) = try await summarize(
+            router(url, contextSize: 2_000), lines: IntelligenceFixtures.longMeeting, instructions: instructions
+        )
+        let all = systems.withLock { $0 }
+        let condensing = all.filter { $0.contains("You take notes") }
+        #expect(!condensing.isEmpty)
+        #expect(condensing.allSatisfy { $0.contains("## Risks") })
+        #expect(all.last?.contains("## Risks") == true)
+        #expect(summary?.document?.contains("## Decisions") == true)
     }
 
     @Test func summarizesWithoutJSONModeWhenTheServerRefusesIt() async throws {

@@ -11,13 +11,17 @@ struct LibraryView: View {
     @State private var sidebarSelection: SidebarItem
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
     @State private var newProject: NewProjectRequest?
+    /// Every way into the summary instructions ends here, so the window shows one sheet at
+    /// most whether it was the sidebar, the File menu or a summary that asked.
+    @State private var instructionsTarget: SummaryInstructionsTarget?
     @AppStorage("meetingsLayout") private var meetingsLayout: MeetingsLayout = .list
     @State private var selectedID: UUID?
     @State private var searchText = ""
     @State private var selectedDay = Date.now
 
-    @State private var renameTarget: Meeting?
-    @State private var renameDraft = ""
+    /// A meeting whose title should take focus once its detail is on screen. Titles are only
+    /// edited in the detail column, so Rename on a row selects the meeting and sets this.
+    @State private var pendingRenameID: UUID?
     @State private var deleteTarget: Meeting?
     @State private var exportDocument = MarkdownDocument(text: "")
     @State private var exportName = ""
@@ -32,7 +36,11 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            LibrarySidebar(selection: $sidebarSelection, newProject: $newProject) { ids, project in
+            LibrarySidebar(
+                selection: $sidebarSelection,
+                newProject: $newProject,
+                editSummaryInstructions: { instructionsTarget = .project($0.id) }
+            ) { ids, project in
                 for meeting in ids.compactMap(model.meeting(with:)) {
                     move(meeting, to: project)
                 }
@@ -46,7 +54,15 @@ struct LibraryView: View {
         }
         .frame(minWidth: 860, minHeight: 520)
         .environment(\.meetingCommands, commands)
-        .focusedSceneValue(\.libraryActions, LibraryActions(newProject: { startNewProject() }))
+        .focusedSceneValue(\.libraryActions, LibraryActions(
+            newProject: { startNewProject() },
+            editSummaryInstructions: { instructionsTarget = $0 },
+            selectedProject: selectedProject.map(ProjectMenuItem.init),
+            summariesEnabled: model.settings.intelligenceProvider != .off
+        ))
+        .sheet(item: $instructionsTarget) { target in
+            SummaryInstructionsSheet(target: target)
+        }
         .onAppear(perform: applyPendingSelection)
         .onChange(of: model.librarySelection) { applyPendingSelection() }
         .onChange(of: model.libraryAskRequested, initial: true) { _, requested in
@@ -63,23 +79,20 @@ struct LibraryView: View {
         }
         .onChange(of: projects.map(\.id)) { _, ids in
             if case .project(let id) = sidebarSelection, !ids.contains(id) { sidebarSelection = .meetings }
+            if case .project(let id) = instructionsTarget, !ids.contains(id) { instructionsTarget = nil }
         }
         .onChange(of: meetingsLayout) { _, layout in
             if layout == .calendar { revealSelectionInCalendar() }
+        }
+        .onChange(of: selectedID) { _, id in
+            // A rename meant for a meeting that never made it on screen shouldn't fire later.
+            if pendingRenameID != id { pendingRenameID = nil }
         }
         .onChange(of: meetings.map(\.id)) { _, ids in
             if let selectedID, !ids.contains(selectedID) { self.selectedID = nil }
             // Here rather than in the column, which only sees one project's meetings and would
             // throw out the cached texts of all the others.
             MeetingGrouping.searchTexts.prune(keeping: Set(ids))
-        }
-        .alert("Rename Meeting", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
-            TextField("Title", text: $renameDraft)
-            Button("Rename") {
-                if let renameTarget { model.rename(renameTarget, to: renameDraft) }
-                renameTarget = nil
-            }
-            Button("Cancel", role: .cancel) { renameTarget = nil }
         }
         .confirmationDialog(
             "Delete this meeting?",
@@ -156,7 +169,7 @@ struct LibraryView: View {
             ChatView(scope: .library, onSeek: nil)
                 .navigationTitle("Ask Memoir")
         } else if let selectedID, let meeting = meetings.first(where: { $0.id == selectedID }) {
-            MeetingDetailView(meeting: meeting)
+            MeetingDetailView(meeting: meeting, pendingRename: $pendingRenameID)
                 .id(meeting.id)
         } else if let project = selectedProject {
             projectDetail(project)
@@ -222,8 +235,8 @@ struct LibraryView: View {
     private var commands: MeetingCommands {
         MeetingCommands(
             rename: { meeting in
-                renameDraft = meeting.title
-                renameTarget = meeting
+                selectedID = meeting.id
+                pendingRenameID = meeting.id
             },
             export: { meeting in
                 exportDocument = MarkdownDocument(text: MeetingExporter.markdown(for: meeting))
@@ -248,6 +261,13 @@ struct LibraryView: View {
                 move(meeting, to: projectID.flatMap(model.project(with:)))
             },
             newProject: { meeting in startNewProject(filing: meeting) },
+            summaryInstructions: { meeting in
+                if let project = meeting.project, project.summaryInstructions != nil {
+                    instructionsTarget = .project(project.id)
+                } else {
+                    instructionsTarget = .general
+                }
+            },
             projects: projects.map(ProjectMenuItem.init)
         )
     }

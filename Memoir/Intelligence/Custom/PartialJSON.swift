@@ -80,11 +80,13 @@ nonisolated extension MeetingSummary {
             overview: string("overview"),
             keyPoints: list("keyPoints", "key_points").compactMap { $0 as? String },
             decisions: list("decisions").compactMap { $0 as? String },
-            actionItems: items
+            actionItems: items,
+            document: object["document"] as? String
         )
     }
 
     var isBlank: Bool {
         title.isEmpty && overview.isEmpty && keyPoints.isEmpty && decisions.isEmpty && actionItems.isEmpty
+            && (document ?? "").isEmpty
     }
 }

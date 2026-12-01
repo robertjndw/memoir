@@ -1,3 +1,4 @@
+import AppKit
 import SwiftData
 import SwiftUI
 
@@ -6,32 +7,60 @@ struct MenuBarView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                if let message = model.errorMessage {
-                    MenuErrorBanner(message: message) { model.errorMessage = nil }
-                        .transition(.blurReplace)
+        MenuHeightLimit(maxHeight: Self.availableHeight) {
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let message = model.errorMessage {
+                        MenuErrorBanner(message: message) { model.errorMessage = nil }
+                            .transition(.blurReplace)
+                    }
+                    if !model.settings.hasCompletedOnboarding {
+                        FinishSetupRow { openWindow(id: AppModel.WindowID.onboarding) }
+                            .transition(.blurReplace)
+                    }
+                    content
                 }
-                if !model.settings.hasCompletedOnboarding {
-                    FinishSetupRow { openWindow(id: AppModel.WindowID.onboarding) }
-                        .transition(.blurReplace)
-                }
-                content
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
 
-            MenuBarFooter()
+                MenuBarFooter()
+            }
+            .frame(width: 320)
         }
-        .frame(width: 320)
-        // Otherwise the window can end up shorter than the content and the rows overlap the footer.
-        .fixedSize(horizontal: false, vertical: true)
+        // Every animation that changes the height of the content belongs up here, where it
+        // covers the footer too. One scoped to a subview animates the rows above the footer
+        // while the footer itself jumps, so for a moment they draw over it.
         .animation(.smooth(duration: 0.3), value: model.recordingState)
         .animation(.smooth(duration: 0.3), value: model.errorMessage)
+        .animation(.smooth(duration: 0.3), value: model.lastRecording)
+        .animation(.smooth(duration: 0.3), value: model.upcomingMeeting)
+        .animation(.smooth(duration: 0.3), value: isSummarizingFinished)
+        .animation(.smooth(duration: 0.3), value: finishedHasSuggestion)
         // Keyed on the state rather than the click, so a failed start gives no feedback.
         .sensoryFeedback(.levelChange, trigger: model.isRecording)
-        .onAppear { model.refresh() }
+        .onAppear {
+            // Previews set up their state in advance, and the inert services would clear it
+            // again (no calendar access, so no Up Next card).
+            guard !ProcessInfo.processInfo.isRunningForPreviews else { return }
+            model.refresh()
+        }
+    }
+
+    /// The window opens below the menu bar and can't grow past the bottom of the screen; the
+    /// margin leaves room for the gap under the menu bar and the window's shadow.
+    private static var availableHeight: CGFloat {
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        return (screen?.visibleFrame.height ?? 800) - 24
+    }
+
+    private var isSummarizingFinished: Bool {
+        model.lastRecording.flatMap { model.summaryActivity[$0.meetingID] }?.isRunning == true
+    }
+
+    private var finishedHasSuggestion: Bool {
+        guard let meeting = model.lastRecording.flatMap({ model.meeting(with: $0.meetingID) }) else { return false }
+        return model.suggestedProject(for: meeting) != nil
     }
 
     @ViewBuilder private var content: some View {
@@ -45,6 +74,30 @@ struct MenuBarView: View {
         case .finishing:
             StatusRow(title: "Saving recording…").transition(.blurReplace)
         }
+    }
+}
+
+/// Sizes the menu to its content like `fixedSize(horizontal: false, vertical: true)`, which
+/// the window needs to fit the content at all, but never taller than `maxHeight`. Past that
+/// the content is offered `maxHeight` instead, so its flexible part (the Recent rows) gives
+/// way and the footer stays on screen, rather than everything overflowing the window.
+private nonisolated struct MenuHeightLimit: Layout {
+    var maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        return content.sizeThatFits(contentProposal(width: proposal.width, for: content))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let content = subviews.first else { return }
+        content.place(at: bounds.origin, anchor: .topLeading, proposal: contentProposal(width: bounds.width, for: content))
+    }
+
+    /// Ignores the proposed height on purpose, as `fixedSize` does.
+    private func contentProposal(width: CGFloat?, for content: LayoutSubview) -> ProposedViewSize {
+        let ideal = content.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return ProposedViewSize(width: width, height: ideal.height > maxHeight ? maxHeight : nil)
     }
 }
 

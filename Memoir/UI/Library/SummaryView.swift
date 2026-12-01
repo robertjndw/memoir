@@ -6,6 +6,7 @@ struct SummaryView: View {
     let meeting: Meeting
 
     @Environment(AppModel.self) private var model
+    @Environment(\.meetingCommands) private var commands
 
     var body: some View {
         let activity = model.summaryActivity[meeting.id]
@@ -13,11 +14,21 @@ struct SummaryView: View {
             state: state(activity: activity),
             availability: model.intelligenceAvailability,
             hasTranscript: !meeting.segments.isEmpty,
+            transcription: transcription,
             completedItems: Set(meeting.completedActionItems),
             summarize: { Task { await model.summarize(meeting) } },
-            toggleItem: { model.toggleActionItem($0, in: meeting) }
+            transcribe: { Task { await model.retranscribe(meeting) } },
+            toggleItem: { model.toggleActionItem($0, in: meeting) },
+            editInstructions: { commands.summaryInstructions(meeting) }
         )
         .onAppear { model.refresh() }
+    }
+
+    private var transcription: SummaryPane.Transcription {
+        guard meeting.audioURL != nil else { return .noAudio }
+        if let activity = model.enhancing[meeting.id] { return .working(activity.step.title) }
+        if model.retranscribing.contains(meeting.id) { return .working(nil) }
+        return .ready(failure: model.transcriptionErrors[meeting.id] ?? model.enhancementErrors[meeting.id])
     }
 
     private func state(activity: AppModel.SummaryActivity?) -> SummaryPane.State {
@@ -45,12 +56,39 @@ struct SummaryPane: View {
         case empty
     }
 
+    /// Whether the recording behind a meeting without a transcript can be transcribed from here.
+    enum Transcription: Equatable {
+        case noAudio
+        case ready(failure: String?)
+        /// A step title, or nil for plain transcribing.
+        case working(LocalizedStringKey?)
+
+        // LocalizedStringKey is not Equatable, so animations key on the case alone.
+        var isWorking: Bool { if case .working = self { true } else { false } }
+        var failure: String? { if case .ready(let failure) = self { failure } else { nil } }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs, rhs) {
+            case (.noAudio, .noAudio): true
+            case (.ready(let a), .ready(let b)): a == b
+            case (.working, .working): true
+            default: false
+            }
+        }
+    }
+
     let state: State
     let availability: IntelligenceAvailability
     let hasTranscript: Bool
+    var transcription: Transcription = .noAudio
     var completedItems: Set<String> = []
     let summarize: () -> Void
+    /// Transcribes the recording. Nil leaves the button out.
+    var transcribe: (() -> Void)?
     var toggleItem: ((String) -> Void)?
+    /// Opens the instructions this meeting's summaries are written with. Nil leaves the
+    /// button out.
+    var editInstructions: (() -> Void)?
 
     var body: some View {
         switch state {
@@ -89,11 +127,15 @@ struct SummaryPane: View {
 
     @ViewBuilder private var emptyState: some View {
         if !hasTranscript {
-            ContentUnavailableView(
-                "No Summary",
-                systemImage: "text.alignleft",
-                description: Text("A summary needs a transcript. Record or transcribe this meeting first.")
-            )
+            if transcription == .noAudio {
+                ContentUnavailableView(
+                    "No Summary",
+                    systemImage: "text.alignleft",
+                    description: Text("There is no transcript and no recording, so there is nothing to summarize.")
+                )
+            } else {
+                transcribeState
+            }
         } else if availability != .available {
             IntelligenceUnavailableView(availability: availability)
         } else {
@@ -110,6 +152,36 @@ struct SummaryPane: View {
                     .buttonStyle(.glassProminent)
                     .controlSize(.large)
             }
+        }
+    }
+
+    private var transcribeState: some View {
+        ContentUnavailableView {
+            Label("No Summary", systemImage: "text.alignleft")
+        } description: {
+            Text("A summary needs a transcript. Transcribe this recording first.")
+        } actions: {
+            // Same layout as the empty transcript tab, so both tabs offer the same step.
+            VStack(spacing: 12) {
+                if case .working(let title) = transcription {
+                    TranscribingStatus(title ?? "Transcribing…")
+                        .font(.title3)
+                        .transition(.blurReplace)
+                } else if let transcribe {
+                    Button("Transcribe Recording", systemImage: "waveform", action: transcribe)
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.large)
+                        .transition(.blurReplace)
+                    if let failure = transcription.failure {
+                        Label(failure, systemImage: "exclamationmark.triangle.fill")
+                            .symbolRenderingMode(.multicolor)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .transition(.blurReplace)
+                    }
+                }
+            }
+            .animation(.smooth(duration: 0.3), value: transcription)
         }
     }
 
@@ -158,6 +230,16 @@ struct SummaryPane: View {
                 Label("Regenerate", systemImage: "arrow.clockwise")
             }
             .disabled(availability != .available || !hasTranscript)
+            if let editInstructions {
+                // Borderless because it changes the next summary, not this one.
+                Button(action: editInstructions) {
+                    Label("Summary Instructions…", systemImage: "slider.horizontal.3")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("Change how summaries are written")
+                .disabled(availability == .turnedOff)
+            }
         }
         .controlSize(.regular)
     }
@@ -217,7 +299,7 @@ private struct ErrorBanner: View {
 }
 
 #Preview("Summary") {
-    SummaryPane(state: .ready(.sample), availability: .available, hasTranscript: true, summarize: {})
+    SummaryPane(state: .ready(.sample), availability: .available, hasTranscript: true, summarize: {}, editInstructions: {})
         .frame(width: 720, height: 600)
 }
 
@@ -241,6 +323,21 @@ private struct ErrorBanner: View {
 
 #Preview("Empty") {
     SummaryPane(state: .empty, availability: .available, hasTranscript: true, summarize: {})
+        .frame(width: 720, height: 400)
+}
+
+#Preview("Audio, no transcript") {
+    SummaryPane(state: .empty, availability: .available, hasTranscript: false, transcription: .ready(failure: nil), summarize: {}, transcribe: {})
+        .frame(width: 720, height: 400)
+}
+
+#Preview("Transcribing") {
+    SummaryPane(state: .empty, availability: .available, hasTranscript: false, transcription: .working(nil), summarize: {}, transcribe: {})
+        .frame(width: 720, height: 400)
+}
+
+#Preview("No audio, no transcript") {
+    SummaryPane(state: .empty, availability: .available, hasTranscript: false, summarize: {})
         .frame(width: 720, height: 400)
 }
 

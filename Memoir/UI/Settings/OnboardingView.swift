@@ -7,7 +7,7 @@ struct OnboardingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum Step: Int, CaseIterable {
-        case welcome, microphone, systemAudio, calendar, notifications, speech, languageModel, customModel, ready
+        case welcome, audio, meetingSuggestions, speech, languageModel, customModel, ready
     }
 
     /// The steps this run goes through. The server details only come up for a custom model.
@@ -39,6 +39,7 @@ struct OnboardingView: View {
         .frame(width: 560, height: 620)
         // A granted permission swaps its button for the checkmark instead of popping in.
         .animation(.smooth(duration: 0.3), value: permissions.microphone)
+        .animation(.smooth(duration: 0.3), value: permissions.systemAudio)
         .animation(.smooth(duration: 0.3), value: permissions.calendarGranted)
         .animation(.smooth(duration: 0.3), value: permissions.calendarRefused)
         .animation(.smooth(duration: 0.3), value: permissions.notifications)
@@ -46,7 +47,7 @@ struct OnboardingView: View {
         .animation(.smooth(duration: 0.3), value: model.settings.intelligenceProvider)
         .sensoryFeedback(.success, trigger: grantedCount)
         .task {
-            permissions.bind(calendar: model.services.calendar)
+            permissions.bind(calendar: model.services.calendar, systemAudio: model.services.requestSystemAudioAccess)
         }
         .task(id: model.settings.localeIdentifier) {
             await speech.refresh(locale: model.settings.transcriptionLocale, using: model.services.speechModels)
@@ -56,10 +57,16 @@ struct OnboardingView: View {
         }
     }
 
-    /// Counts up as permissions are granted and the model finishes installing.
+    /// Counts up as permissions are granted or requested and the model finishes installing.
     private var grantedCount: Int {
-        [permissions.microphone == .granted, permissions.calendarGranted, permissions.notifications == .granted, speech.status == .installed]
-            .count { $0 }
+        [
+            permissions.microphone == .granted,
+            permissions.systemAudio == .requested,
+            permissions.calendarGranted,
+            permissions.notifications == .granted,
+            speech.status == .installed,
+        ]
+        .count { $0 }
     }
 
     private var transition: AnyTransition {
@@ -99,81 +106,50 @@ struct OnboardingView: View {
                 }
             }
 
-        case .microphone:
+        case .audio:
             StepLayout(
-                symbol: "mic.fill",
-                title: "Your Microphone",
-                message: "Memoir needs the microphone to capture what you say in a meeting."
+                symbol: "waveform",
+                title: "Recording Audio",
+                message: "Memoir records your voice and the other participants as separate sources, so it needs access to both."
             ) {
-                switch permissions.microphone {
-                case .granted:
-                    GrantedBadge(text: "Microphone access allowed")
-                case .notDetermined:
-                    Button("Allow Microphone Access") { Task { await permissions.requestMicrophone() } }
-                        .controlSize(.large)
-                case .denied:
-                    VStack(spacing: 10) {
-                        Text("Access is turned off. You can allow it in System Settings.")
-                            .foregroundStyle(.secondary)
-                        Button("Open System Settings") { Permissions.open(.microphone) }
-                            .controlSize(.large)
+                VStack(alignment: .leading, spacing: 20) {
+                    AccessRow(
+                        symbol: "mic.fill",
+                        title: "Your voice",
+                        detail: "The microphone captures what you say in a meeting."
+                    ) {
+                        microphoneAccess
+                    }
+                    AccessRow(
+                        symbol: "speaker.wave.3.fill",
+                        title: "Other people's voices",
+                        detail: "Memoir records the audio playing on your Mac to hear the other participants."
+                    ) {
+                        systemAudioAccess
                     }
                 }
             }
 
-        case .systemAudio:
+        case .meetingSuggestions:
             StepLayout(
-                symbol: "speaker.wave.3.fill",
-                title: "Other People's Voices",
-                message: "To hear the other participants, Memoir records the audio playing on your Mac."
-            ) {
-                VStack(spacing: 10) {
-                    Text("macOS will ask for permission to record system audio the first time you start a recording. You can review it later in Privacy & Security.")
-                        .foregroundStyle(.secondary)
-                    Button("Open System Settings") { Permissions.open(.systemAudio) }
-                        .buttonStyle(.link)
-                }
-            }
-
-        case .calendar:
-            StepLayout(
-                symbol: "calendar",
-                title: "Your Calendar",
-                message: "Optional. With calendar access, Memoir can suggest recording when a meeting starts and name the recording after the event."
-            ) {
-                if permissions.calendarGranted {
-                    GrantedBadge(text: "Calendar access allowed")
-                } else if permissions.calendarRefused {
-                    VStack(spacing: 10) {
-                        Text("Access is turned off. You can allow it in System Settings, or skip this step.")
-                            .foregroundStyle(.secondary)
-                        Button("Open System Settings") { Permissions.open(.calendars) }
-                            .controlSize(.large)
-                    }
-                } else {
-                    Button("Allow Calendar Access") { Task { await permissions.requestCalendar() } }
-                        .controlSize(.large)
-                }
-            }
-
-        case .notifications:
-            StepLayout(
-                symbol: "bell.badge.fill",
+                symbol: "calendar.badge.clock",
                 title: "Meeting Suggestions",
-                message: "Memoir suggests recording when a call starts, with a notification you can answer with one click."
+                message: "Optional. Memoir can suggest recording when a meeting starts."
             ) {
-                switch permissions.notifications {
-                case .granted:
-                    GrantedBadge(text: "Notifications allowed")
-                case .notDetermined:
-                    Button("Allow Notifications") { Task { await permissions.requestNotifications() } }
-                        .controlSize(.large)
-                case .denied:
-                    VStack(spacing: 10) {
-                        Text("Notifications are turned off. You can allow them in System Settings, or show suggestions under the menu bar icon instead in Settings > Detection.")
-                            .foregroundStyle(.secondary)
-                        Button("Open System Settings") { Permissions.openNotifications() }
-                            .controlSize(.large)
+                VStack(alignment: .leading, spacing: 20) {
+                    AccessRow(
+                        symbol: "calendar",
+                        title: "Your calendar",
+                        detail: "Notices when a meeting starts and names the recording after the event."
+                    ) {
+                        calendarAccess
+                    }
+                    AccessRow(
+                        symbol: "bell.badge.fill",
+                        title: "Notifications",
+                        detail: "Suggestions arrive as a notification you can answer with one click."
+                    ) {
+                        notificationAccess
                     }
                 }
             }
@@ -189,7 +165,7 @@ struct OnboardingView: View {
 
         case .languageModel:
             StepLayout(
-                symbol: "sparkles",
+                hero: { SymbolHero(name: "sparkles", style: AnyShapeStyle(IntelligencePalette.linear)) },
                 title: "Summaries and Chat",
                 message: "Choose what writes your summaries and answers your questions. You can change this later in Settings."
             ) {
@@ -231,7 +207,7 @@ struct OnboardingView: View {
                 message: "Memoir lives in the menu bar. Click its icon to start a recording or open your library."
             ) {
                 VStack(alignment: .leading, spacing: 16) {
-                    point("sparkles", "Summaries and chat", intelligenceLine)
+                    point("sparkles", "Summaries and chat", intelligenceLine, style: AnyShapeStyle(IntelligencePalette.linear))
                     point("person.wave.2.fill", "Tell people they are being recorded", "Laws on recording consent vary, so let participants know.")
                 }
             }
@@ -316,11 +292,16 @@ struct OnboardingView: View {
         }
     }
 
-    private func point(_ symbol: String, _ title: LocalizedStringKey, _ detail: LocalizedStringResource) -> some View {
+    private func point(
+        _ symbol: String,
+        _ title: LocalizedStringKey,
+        _ detail: LocalizedStringResource,
+        style: AnyShapeStyle = AnyShapeStyle(.tint)
+    ) -> some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: symbol)
                 .font(.title2)
-                .foregroundStyle(.tint)
+                .foregroundStyle(style)
                 .frame(width: 32)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -335,8 +316,80 @@ struct OnboardingView: View {
         }
     }
 
-    private func point(_ symbol: String, _ title: LocalizedStringKey, _ detail: String) -> some View {
-        point(symbol, title, LocalizedStringResource(stringLiteral: detail))
+    private func point(
+        _ symbol: String,
+        _ title: LocalizedStringKey,
+        _ detail: String,
+        style: AnyShapeStyle = AnyShapeStyle(.tint)
+    ) -> some View {
+        point(symbol, title, LocalizedStringResource(stringLiteral: detail), style: style)
+    }
+
+    // MARK: - Access
+
+    @ViewBuilder private var microphoneAccess: some View {
+        switch permissions.microphone {
+        case .granted:
+            GrantedBadge(text: "Microphone access allowed")
+        case .notDetermined:
+            Button("Allow Microphone Access") { Task { await permissions.requestMicrophone() } }
+        case .denied:
+            turnedOff("Access is turned off. You can allow it in System Settings.") {
+                Permissions.open(.microphone)
+            }
+        }
+    }
+
+    /// macOS does not let apps read this answer, so after asking the row only says that it asked.
+    @ViewBuilder private var systemAudioAccess: some View {
+        if permissions.systemAudio == .requested {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Requested. If macOS did not ask, you answered it before. You can review it in Privacy & Security.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open System Settings") { Permissions.open(.systemAudio) }
+                    .buttonStyle(.link)
+            }
+        } else {
+            Button("Allow System Audio Recording") { Task { await permissions.requestSystemAudio() } }
+                .disabled(permissions.systemAudio == .requesting)
+        }
+    }
+
+    @ViewBuilder private var calendarAccess: some View {
+        if permissions.calendarGranted {
+            GrantedBadge(text: "Calendar access allowed")
+        } else if permissions.calendarRefused {
+            turnedOff("Access is turned off. You can allow it in System Settings, or skip this step.") {
+                Permissions.open(.calendars)
+            }
+        } else {
+            Button("Allow Calendar Access") { Task { await permissions.requestCalendar() } }
+        }
+    }
+
+    @ViewBuilder private var notificationAccess: some View {
+        switch permissions.notifications {
+        case .granted:
+            GrantedBadge(text: "Notifications allowed")
+        case .notDetermined:
+            Button("Allow Notifications") { Task { await permissions.requestNotifications() } }
+        case .denied:
+            turnedOff("Notifications are turned off. You can allow them in System Settings, or show suggestions under the menu bar icon instead in Settings > Detection.") {
+                Permissions.openNotifications()
+            }
+        }
+    }
+
+    private func turnedOff(_ message: LocalizedStringKey, openSettings: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Open System Settings", action: openSettings)
+        }
     }
 
     // MARK: - Footer
@@ -351,8 +404,7 @@ struct OnboardingView: View {
             PageDots(count: steps.count, current: steps.firstIndex(of: step) ?? 0)
             Spacer()
 
-            if (step == .calendar && !permissions.calendarGranted)
-                || (step == .notifications && permissions.notifications != .granted) {
+            if step == .meetingSuggestions && !(permissions.calendarGranted && permissions.notifications == .granted) {
                 Button("Not Now") { go(1) }
             }
             if step == .ready {
@@ -433,14 +485,20 @@ extension StepLayout where Hero == SymbolHero {
 
 private struct SymbolHero: View {
     let name: String
+    let style: AnyShapeStyle
     @ScaledMetric private var size = 64.0
     @State private var appeared = false
+
+    init(name: String, style: AnyShapeStyle = AnyShapeStyle(.tint)) {
+        self.name = name
+        self.style = style
+    }
 
     var body: some View {
         Image(systemName: name)
             .font(.system(size: size))
             .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(.tint)
+            .foregroundStyle(style)
             // One bounce as the step slides in. Symbol effects already respect Reduce Motion.
             .symbolEffect(.bounce, value: appeared)
             .frame(height: size * 1.3)
@@ -500,6 +558,49 @@ private struct ChoiceRow: View {
     }
 }
 
+/// One permission on a step that asks for two, laid out like the points on the welcome step
+/// with its own button or state underneath.
+private struct AccessRow<Control: View>: View {
+    let symbol: String
+    let title: LocalizedStringKey
+    let detail: LocalizedStringKey
+    let control: Control
+
+    init(
+        symbol: String,
+        title: LocalizedStringKey,
+        detail: LocalizedStringKey,
+        @ViewBuilder control: () -> Control
+    ) {
+        self.symbol = symbol
+        self.title = title
+        self.detail = detail
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: symbol)
+                .font(.title2)
+                .foregroundStyle(.tint)
+                .frame(width: 32)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    Text(detail)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                control
+            }
+            // StepLayout centers its detail text, which would center wrapped lines here.
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 private struct GrantedBadge: View {
     let text: LocalizedStringKey
 
@@ -533,6 +634,12 @@ private struct PageDots: View {
 #Preview("Onboarding") {
     @Previewable @State var model = AppModel.preview()
     OnboardingView()
+        .environment(model)
+}
+
+#Preview("Audio") {
+    @Previewable @State var model = AppModel.preview()
+    OnboardingView(startingAt: .audio)
         .environment(model)
 }
 

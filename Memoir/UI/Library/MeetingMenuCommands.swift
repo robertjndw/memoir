@@ -104,6 +104,25 @@ struct LibraryMenuCommands: Commands {
             Button("New Project") { library?.newProject() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(library == nil)
+            Divider()
+            Button("Summary Instructions…") { library?.editSummaryInstructions(.general) }
+                .disabled(library?.summariesEnabled != true)
+            Button(projectInstructionsTitle) {
+                if let library, let project = library.selectedProject {
+                    library.editSummaryInstructions(.project(project.id))
+                }
+            }
+            .disabled(library?.selectedProject == nil || library?.summariesEnabled != true)
+        }
+    }
+
+    /// Names the project, like Finder's Open "Name" items, so it is clear which one the item
+    /// applies to next to the general one.
+    private var projectInstructionsTitle: String {
+        if let project = library?.selectedProject {
+            String(localized: "Summary Instructions for \u{201C}\(project.name)\u{201D}…")
+        } else {
+            String(localized: "Summary Instructions for Project…")
         }
     }
 }

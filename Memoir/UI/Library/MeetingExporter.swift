@@ -45,6 +45,10 @@ nonisolated enum MeetingExporter {
                 return item.owner.flatMap { $0.isEmpty ? nil : $0 }.map { "- \(box) \(item.task) (\($0))" }
                     ?? "- \(box) \(item.task)"
             }, into: &out)
+            if let document = summary.plainDocument, !document.isEmpty {
+                out.append(MeetingSummary.demotingHeadings(in: document))
+                out.append("")
+            }
         }
 
         out.append("## Transcript")
@@ -71,6 +75,7 @@ nonisolated enum MeetingExporter {
     private static func hasContent(_ summary: MeetingSummary) -> Bool {
         !summary.overview.isEmpty || !summary.keyPoints.isEmpty
             || !summary.decisions.isEmpty || !summary.actionItems.isEmpty
+            || !(summary.document ?? "").isEmpty
     }
 
     private static func section(_ heading: String, _ items: [String], into out: inout [String]) {

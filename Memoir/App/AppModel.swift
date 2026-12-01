@@ -636,7 +636,8 @@ final class AppModel {
             lines: lines,
             attendees: meeting.attendees,
             date: meeting.startDate,
-            locale: Locale(identifier: meeting.localeIdentifier)
+            locale: Locale(identifier: meeting.localeIdentifier),
+            instructions: summaryInstructions(for: meeting.project)
         )
         var finished = false
         do {
@@ -978,6 +979,20 @@ final class AppModel {
         if let color { project.color = color }
         if let symbol { project.symbol = symbol }
         projectsChanged(meetingIDs: project.meetings.map(\.id))
+    }
+
+    /// The instructions summaries of a project's meetings are written with: the project's
+    /// own when it has any, the general ones otherwise and for meetings in no project.
+    func summaryInstructions(for project: Project?) -> SummaryInstructions {
+        project?.summaryInstructions ?? settings.summaryInstructions
+    }
+
+    /// Nil makes the project follow the general instructions again. Existing summaries stay
+    /// as they are until they are regenerated.
+    func setSummaryInstructions(_ instructions: SummaryInstructions?, for project: Project) {
+        guard project.summaryInstructions != instructions else { return }
+        project.summaryInstructions = instructions
+        try? context.save()
     }
 
     /// Keeps the meetings and deletes the project's own chat.

@@ -212,6 +212,49 @@ struct IntelligenceModelTests {
         #expect(snapshots >= 1)
         return last
     }
+
+    @Test func writesTheUsersTemplate() async throws {
+        var custom = request(IntelligenceFixtures.lines(IntelligenceFixtures.releaseMeeting))
+        custom.instructions = SummaryInstructions(usesTemplate: true, template: SummaryTemplate.meetingNotes.text)
+        var partials = 0
+        var final: MeetingSummary?
+        for try await progress in AppleIntelligence().summarize(custom) {
+            switch progress {
+            case .condensing: break
+            case .partial: partials += 1
+            case .finished(let summary): final = summary
+            }
+        }
+        let summary = try #require(final)
+        let document = try #require(summary.document)
+        log("template summary (\(partials) partials)", "Title: \(summary.title)\nOverview: \(summary.overview)\n\(document)")
+
+        #expect(partials > 1)
+        #expect(!summary.title.isEmpty && !summary.overview.isEmpty)
+        #expect(summary.keyPoints.isEmpty && summary.actionItems.isEmpty)
+        let headings = SummaryDocument.blocks(in: document).compactMap { block -> String? in
+            if case .heading(_, let text) = block { SectionSymbol.split(text).title } else { nil }
+        }
+        #expect(headings == ["Topics", "Decisions", "Next Steps", "Open Questions"])
+        // The descriptions in parentheses are for the model, not for the reader.
+        #expect(!document.contains("(Bullet list"))
+        #expect(document.contains("13"))
+    }
+
+    @Test func followsGuidance() async throws {
+        var custom = request(IntelligenceFixtures.lines(IntelligenceFixtures.releaseMeeting))
+        custom.instructions = SummaryInstructions(guidance: "Start every key point with the word Note and a colon.")
+        var final: MeetingSummary?
+        for try await progress in AppleIntelligence().summarize(custom) {
+            if case .finished(let summary) = progress { final = summary }
+        }
+        let summary = try #require(final)
+        log("guided summary", describe(summary))
+
+        #expect(summary.document == nil)
+        #expect(summary.keyPoints.count >= 2)
+        #expect(summary.keyPoints.allSatisfy { $0.hasPrefix("Note:") })
+    }
 }
 
 nonisolated final class ProgressRecorder: @unchecked Sendable {

@@ -179,6 +179,35 @@ nonisolated final class SystemAudioTap: @unchecked Sendable {
     }
 }
 
+// MARK: - Permission
+
+extension SystemAudioTap {
+    /// Raises the system audio recording prompt by briefly running a tap, so it shows up during
+    /// setup instead of as the first real meeting starts. There is no API to read the answer.
+    /// The session runs for a moment before it is torn down, so the access check happens
+    /// while IO is actually running rather than racing the teardown.
+    nonisolated static func requestAccess() async {
+        let queue = DispatchQueue(label: "Memoir.SystemAudioPermission", qos: .userInitiated)
+        let log = Logger(subsystem: "Memoir", category: "Audio")
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                let session: TapSession
+                do {
+                    session = try TapSession(queue: queue) {}
+                } catch {
+                    log.error("System audio permission tap failed: \(error)")
+                    continuation.resume()
+                    return
+                }
+                queue.asyncAfter(deadline: .now() + .seconds(1)) {
+                    session.destroy()
+                    continuation.resume()
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Tap session
 
 /// One tap + private aggregate device + IOProc. Rebuilt from scratch whenever the output

@@ -181,12 +181,21 @@ private nonisolated struct PreviewIntelligence: Intelligence {
     func prewarm() {}
 
     func summarize(_ request: SummaryRequest) -> AsyncThrowingStream<SummaryProgress, Error> {
-        let full = MeetingSummary.sample
-        let steps = [
-            MeetingSummary(title: full.title, overview: full.overview),
-            MeetingSummary(title: full.title, overview: full.overview, keyPoints: full.keyPoints),
-            MeetingSummary(title: full.title, overview: full.overview, keyPoints: full.keyPoints, decisions: full.decisions),
-        ]
+        // A template in effect streams the canned document, so the previews show both shapes.
+        let asDocument = request.instructions.activeTemplate != nil
+        let full = asDocument ? MeetingSummary.documentSample : MeetingSummary.sample
+        let document = full.document ?? ""
+        let steps = asDocument
+            ? [
+                MeetingSummary(title: full.title, overview: full.overview),
+                MeetingSummary(title: full.title, overview: full.overview, document: String(document.prefix(document.count / 3))),
+                MeetingSummary(title: full.title, overview: full.overview, document: String(document.prefix(document.count * 2 / 3))),
+            ]
+            : [
+                MeetingSummary(title: full.title, overview: full.overview),
+                MeetingSummary(title: full.title, overview: full.overview, keyPoints: full.keyPoints),
+                MeetingSummary(title: full.title, overview: full.overview, keyPoints: full.keyPoints, decisions: full.decisions),
+            ]
         return AsyncThrowingStream { continuation in
             let task = Task {
                 for step in steps {

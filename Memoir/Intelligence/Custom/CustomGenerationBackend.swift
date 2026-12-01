@@ -12,6 +12,7 @@ nonisolated struct CustomGenerationBackend: GenerationBackend {
     func overhead(_ kind: GenerationKind, instructions: String, budget: ContextBudget) async -> Int {
         let format = switch kind {
         case .summary: Prompts.summaryJSONFormat
+        case .documentSummary: Prompts.documentJSONFormat
         case .condense: ""
         case .projectChoice: Prompts.projectChoiceFormat
         }
@@ -22,12 +23,14 @@ nonisolated struct CustomGenerationBackend: GenerationBackend {
         instructions: String,
         prompt: String,
         maximumTokens: Int,
+        asDocument: Bool,
         emit: @escaping @Sendable (MeetingSummary) -> Void
     ) async throws -> MeetingSummary {
         var latest: MeetingSummary?
+        let format = asDocument ? Prompts.documentJSONFormat : Prompts.summaryJSONFormat
         let reply = try await client.send(
             [
-                .init(role: .system, content: instructions + "\n\n" + Prompts.summaryJSONFormat),
+                .init(role: .system, content: instructions + "\n\n" + format),
                 .init(role: .user, content: prompt),
             ],
             jsonObject: true

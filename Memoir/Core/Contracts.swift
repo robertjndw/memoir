@@ -386,6 +386,55 @@ nonisolated struct MeetingSummary: Codable, Sendable, Hashable {
     var keyPoints: [String] = []
     var decisions: [String] = []
     var actionItems: [ActionItem] = []
+    /// The summary written in the user's own format, as Markdown. Set instead of the key
+    /// points, decisions and action items when a template was in effect. Optional so the
+    /// summaries stored before it existed still decode.
+    var document: String?
+}
+
+/// What the user asks of summaries on top of what Memoir does by itself. Set once for every
+/// meeting in Settings, and optionally per project, which then replaces the general ones.
+nonisolated struct SummaryInstructions: Codable, Sendable, Hashable {
+    /// Per field. The instructions take room in the model's context that the transcript
+    /// then cannot use, and the on-device model has little of it.
+    static let maximumLength = 2_000
+
+    /// Free text added to the built-in rules, for example what to focus on or the tone.
+    var guidance = ""
+    /// Whether `template` replaces the standard sections. Separate from the text so turning
+    /// the template off does not throw it away.
+    var usesTemplate = false
+    /// Markdown outline the model fills in.
+    var template = ""
+
+    init(guidance: String = "", usesTemplate: Bool = false, template: String = "") {
+        self.guidance = guidance
+        self.usesTemplate = usesTemplate
+        self.template = template
+    }
+
+    /// Lenient so a build that stores more than this one knows still reads.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guidance = try container.decodeIfPresent(String.self, forKey: .guidance) ?? ""
+        usesTemplate = try container.decodeIfPresent(Bool.self, forKey: .usesTemplate) ?? false
+        template = try container.decodeIfPresent(String.self, forKey: .template) ?? ""
+    }
+
+    /// The guidance as the model gets it, nil when there is none.
+    var activeGuidance: String? { Self.active(guidance) }
+
+    /// The template as the model gets it, nil when the standard sections apply.
+    var activeTemplate: String? { usesTemplate ? Self.active(template) : nil }
+
+    /// Nothing here changes how a summary is written. A template that is switched off or
+    /// empty does not count.
+    var isDefault: Bool { activeGuidance == nil && activeTemplate == nil }
+
+    private static func active(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : String(trimmed.prefix(maximumLength))
+    }
 }
 
 nonisolated enum SummaryProgress: Sendable {
@@ -401,6 +450,7 @@ nonisolated struct SummaryRequest: Sendable {
     var attendees: [String]
     var date: Date
     var locale: Locale
+    var instructions = SummaryInstructions()
 }
 
 nonisolated struct MeetingDigest: Sendable, Identifiable, Hashable {

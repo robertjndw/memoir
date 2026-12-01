@@ -21,6 +21,7 @@ final class AppSettings {
         static let customModelURL = "customModelURL"
         static let customModelName = "customModelName"
         static let customModelContextSize = "customModelContextSize"
+        static let summaryInstructions = "summaryInstructions"
     }
 
     /// Keychain account of the custom model's API key.
@@ -79,6 +80,19 @@ final class AppSettings {
     /// Transcribe again with the optional model after a recording. Same condition.
     var enhancedTranscription: Bool {
         didSet { defaults.set(enhancedTranscription, forKey: Key.enhancedTranscription) }
+    }
+
+    /// How summaries are written for every meeting whose project does not say otherwise.
+    /// Read when a summary starts, so a change needs no callback.
+    var summaryInstructions: SummaryInstructions {
+        didSet {
+            guard summaryInstructions != oldValue else { return }
+            if summaryInstructions == SummaryInstructions() {
+                defaults.removeObject(forKey: Key.summaryInstructions)
+            } else {
+                defaults.set(try? JSONEncoder().encode(summaryInstructions), forKey: Key.summaryInstructions)
+            }
+        }
     }
 
     /// Off means no summaries and no chat at all, whatever `autoSummarize` says.
@@ -152,6 +166,8 @@ final class AppSettings {
         customModelURL = defaults.string(forKey: Key.customModelURL) ?? ""
         customModelName = defaults.string(forKey: Key.customModelName) ?? ""
         customModelContextSize = defaults.integer(forKey: Key.customModelContextSize)
+        summaryInstructions = defaults.data(forKey: Key.summaryInstructions)
+            .flatMap { try? JSONDecoder().decode(SummaryInstructions.self, from: $0) } ?? SummaryInstructions()
         customModelAPIKey = ""
         loadAPIKeyIfNeeded()
     }
