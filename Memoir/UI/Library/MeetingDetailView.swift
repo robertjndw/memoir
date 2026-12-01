@@ -183,7 +183,7 @@ struct MeetingDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if isRecording {
-                LiveWaveform(barCount: 32)
+                LiveWaveform()
                     .frame(width: 120, height: 32)
                     .padding(.top, 6)
                     .transition(.opacity)
