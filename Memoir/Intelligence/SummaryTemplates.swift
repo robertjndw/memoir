@@ -16,6 +16,12 @@ nonisolated struct SummaryTemplate: Sendable, Identifiable, Hashable {
 nonisolated extension SummaryTemplate {
     static let all: [SummaryTemplate] = [meetingNotes, oneOnOne, standup, customerCall, interview]
 
+    /// The icons of the standard sections. The summary pane draws those sections with these,
+    /// and `standard` is written from them, so the two cannot drift apart.
+    static let keyPointsSymbol = SectionSymbol(name: "list.bullet.circle.fill", color: .blue)
+    static let decisionsSymbol = SectionSymbol(name: "checkmark.seal.fill", color: .green)
+    static let actionItemsSymbol = SectionSymbol(name: "checklist", color: .orange)
+
     /// The sections every summary has without a template, written as one. It is what the
     /// editor shows while no template is in effect, and it is never sent to the model: the
     /// standard sections are generated as structured fields, which is what lets action
@@ -26,13 +32,13 @@ nonisolated extension SummaryTemplate {
         symbol: "sparkles",
         detail: String(localized: "Key points, decisions and action items"),
         text: """
-            ## :list.bullet.circle.fill: Key Points
+            ## \(keyPointsSymbol.tag) Key Points
             (What was discussed)
 
-            ## :checkmark.seal.fill: Decisions
+            ## \(decisionsSymbol.tag) Decisions
             (What was agreed)
 
-            ## :checklist: Action Items
+            ## \(actionItemsSymbol.tag) Action Items
             (Who does what, as a checklist)
             """
     )

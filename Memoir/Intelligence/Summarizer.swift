@@ -155,21 +155,55 @@ nonisolated struct Summarizer: Sendable {
         let template = request.instructions.activeTemplate
         let summary = try await Self.withTransientRetry {
             try await backend.summarize(
-                instructions: instructions, prompt: prompt, maximumTokens: maximumTokens, asDocument: asDocument
+                instructions: instructions, prompt: prompt, maximumTokens: maximumTokens,
+                format: template.map(SectionSymbol.stripping)
             ) {
                 emit(.partial(Self.withSectionSymbols($0, from: template)))
             }
+        }
+        // Saving it would replace the previous summary with an overview alone. Not retried:
+        // generation is greedy, so the same request comes back empty again.
+        if asDocument, summary.document == nil {
+            throw IntelligenceError.emptyDocument
         }
         return Self.withSectionSymbols(summary, from: template)
     }
 
     /// The model writes plain headings. The symbols of the template's sections go back on
-    /// here, on partial results too, so they are there while the summary streams in.
+    /// here, on partial results too, so they are there while the summary streams in. Hint
+    /// lines it copied from the template and markers it copied from the material come out
+    /// here as well, despite the rules against both.
     private static func withSectionSymbols(_ summary: MeetingSummary, from template: String?) -> MeetingSummary {
         guard let template, let document = summary.document else { return summary }
         var summary = summary
-        summary.document = SectionSymbol.applying(template: template, to: document)
+        let cleaned = DocumentSections.strippingMaterialMarkers(removingHints(of: template, from: document))
+        summary.document = SectionSymbol.applying(template: template, to: cleaned)
         return summary
+    }
+
+    /// Only whole lines that match a hint of the template, so content that merely starts
+    /// with a parenthesis stays.
+    static func removingHints(of template: String, from document: String) -> String {
+        let hints = Set(template.split(separator: "\n").compactMap { line -> String? in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            return trimmed.hasPrefix("(") && trimmed.hasSuffix(")") ? trimmed : nil
+        })
+        guard !hints.isEmpty else { return document }
+        var lines = document.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var index = 0
+        while index < lines.count {
+            guard hints.contains(lines[index].trimmingCharacters(in: .whitespaces)) else {
+                index += 1
+                continue
+            }
+            lines.remove(at: index)
+            // The blank line that separated the hint from the content goes with it.
+            if index < lines.count, lines[index].allSatisfy(\.isWhitespace), index > 0,
+               lines[index - 1].allSatisfy(\.isWhitespace) || lines[index - 1].hasPrefix("#") {
+                lines.remove(at: index)
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Condenses one part into note lines. A part that overflows the context is split in half

@@ -32,29 +32,21 @@ nonisolated struct GeneratedActionItem {
     var owner: String?
 }
 
-/// The summary when the user gave a format of their own. The overview and title stay, since
-/// the meeting list, search and project suggestions work from them whatever the format is.
-@Generable(description: "A faithful summary of one meeting, written up in the user's format")
-nonisolated struct GeneratedDocumentSummary {
-    @Guide(description: "Two to four short sentences naming the main subject and the most important outcomes. Do not list every topic. Only facts from the transcript. Do not describe the meeting itself, for example 'the meeting ended with a recap'.")
+/// The title and overview of a summary in the user's format. The on-device model writes the
+/// document itself as plain text first and this from the document afterwards: asked for all
+/// three in one structured reply, it can leave the document an empty string on a long
+/// meeting. The overview and title stay because the meeting list, search and project
+/// suggestions work from them whatever the format is.
+@Generable(description: "The overview and title of a meeting write-up")
+nonisolated struct GeneratedSummaryHeader {
+    @Guide(description: "Two to four short sentences naming the main subject and the most important outcomes. Do not list every topic. Only facts from the write-up. Do not describe the meeting itself, for example 'the meeting ended with a recap'.")
     var overview: String
 
     @Guide(description: "A short, specific title of three to eight words naming the main topic, for example 'Q3 launch timeline review'. Not a generic title like 'Team meeting'.")
     var title: String
-
-    @Guide(description: "The meeting written up in the format from the instructions, as Markdown. Every heading of the format, in order, each on its own line, with the content for it underneath.")
-    var document: String
 }
 
 nonisolated extension MeetingSummary {
-    init(_ generated: GeneratedDocumentSummary) {
-        self = .cleaned(title: generated.title, overview: generated.overview, document: generated.document)
-    }
-
-    init(_ partial: GeneratedDocumentSummary.PartiallyGenerated) {
-        self = .cleaned(title: partial.title ?? "", overview: partial.overview ?? "", document: partial.document)
-    }
-
     init(_ generated: GeneratedSummary) {
         self = .cleaned(
             title: generated.title,

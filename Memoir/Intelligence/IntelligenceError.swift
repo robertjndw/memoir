@@ -16,6 +16,8 @@ nonisolated enum IntelligenceError: LocalizedError, Equatable, Sendable {
     case timeout
     case assetsUnavailable
     case busy
+    /// A template was in effect and the model wrote nothing for it.
+    case emptyDocument
     case failed(String)
 
     var errorDescription: String? {
@@ -52,6 +54,8 @@ nonisolated enum IntelligenceError: LocalizedError, Equatable, Sendable {
             "The Apple Intelligence model is not available right now. It may still be downloading."
         case .busy:
             "Apple Intelligence is already working on another request."
+        case .emptyDocument:
+            "Nothing was written in the format of your summary instructions. Try again, or make the template shorter."
         case .failed(let detail):
             detail.isEmpty ? "Apple Intelligence could not complete the request." : detail
         }

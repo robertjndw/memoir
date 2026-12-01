@@ -140,8 +140,8 @@ struct SummaryDocumentView: View {
         }
     }
 
-    /// Gray like the symbols of the standard sections unless the template gives it a colour,
-    /// so colour in a summary is always something the user chose.
+    /// Gray unless the template gives it a colour, the same way the standard sections get
+    /// theirs from `SummaryTemplate.standard`.
     @ViewBuilder private func sectionSymbol(_ symbol: SectionSymbol) -> some View {
         if NSImage(systemSymbolName: symbol.name, accessibilityDescription: nil) != nil {
             Image(systemName: symbol.name)

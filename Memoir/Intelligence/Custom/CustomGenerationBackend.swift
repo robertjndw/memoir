@@ -23,14 +23,15 @@ nonisolated struct CustomGenerationBackend: GenerationBackend {
         instructions: String,
         prompt: String,
         maximumTokens: Int,
-        asDocument: Bool,
+        format: String?,
         emit: @escaping @Sendable (MeetingSummary) -> Void
     ) async throws -> MeetingSummary {
         var latest: MeetingSummary?
-        let format = asDocument ? Prompts.documentJSONFormat : Prompts.summaryJSONFormat
+        // The format itself is already in the instructions. This is only the reply's shape.
+        let shape = format == nil ? Prompts.summaryJSONFormat : Prompts.documentJSONFormat
         let reply = try await client.send(
             [
-                .init(role: .system, content: instructions + "\n\n" + format),
+                .init(role: .system, content: instructions + "\n\n" + shape),
                 .init(role: .user, content: prompt),
             ],
             jsonObject: true
