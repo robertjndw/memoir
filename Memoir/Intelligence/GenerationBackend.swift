@@ -18,12 +18,12 @@ nonisolated protocol GenerationBackend: Sendable {
     /// Tokens the instructions and the output format of one request take up.
     func overhead(_ kind: GenerationKind, instructions: String, budget: ContextBudget) async -> Int
     /// `emit` gets the summary as far as it is written, each call replacing the last.
-    /// `asDocument` asks for the user's format, which the instructions then describe.
+    /// `format` is the user's format as the instructions give it, nil for the standard sections.
     func summarize(
         instructions: String,
         prompt: String,
         maximumTokens: Int,
-        asDocument: Bool,
+        format: String?,
         emit: @escaping @Sendable (MeetingSummary) -> Void
     ) async throws -> MeetingSummary
     func condense(instructions: String, prompt: String, maximumTokens: Int) async throws -> String
@@ -42,7 +42,8 @@ nonisolated struct AppleGenerationBackend: GenerationBackend {
     func overhead(_ kind: GenerationKind, instructions: String, budget: ContextBudget) async -> Int {
         let schema: GenerationSchema? = switch kind {
         case .summary: GeneratedSummary.generationSchema
-        case .documentSummary: GeneratedDocumentSummary.generationSchema
+        // The document is plain text. The header call afterwards has a session of its own.
+        case .documentSummary: nil
         case .condense: nil
         case .projectChoice(let labels): try? ProjectChooser.schema(labels: labels)
         }
@@ -53,20 +54,113 @@ nonisolated struct AppleGenerationBackend: GenerationBackend {
         instructions: String,
         prompt: String,
         maximumTokens: Int,
-        asDocument: Bool,
+        format: String?,
         emit: @escaping @Sendable (MeetingSummary) -> Void
     ) async throws -> MeetingSummary {
-        let session = LanguageModelSession(model: model, instructions: instructions)
-        let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: maximumTokens)
-        if asDocument {
-            return try await Self.collect(
-                session.streamResponse(to: prompt, generating: GeneratedDocumentSummary.self, options: options),
-                partial: MeetingSummary.init, complete: { MeetingSummary(try GeneratedDocumentSummary($0)) }, emit: emit
+        if let format {
+            return try await summarizeAsDocument(
+                format: format, instructions: instructions, prompt: prompt, maximumTokens: maximumTokens, emit: emit
             )
         }
+        let session = LanguageModelSession(model: model, instructions: instructions)
+        let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: maximumTokens)
         return try await Self.collect(
             session.streamResponse(to: prompt, generating: GeneratedSummary.self, options: options),
             partial: MeetingSummary.init, complete: { MeetingSummary(try GeneratedSummary($0)) }, emit: emit
+        )
+    }
+
+    /// The document as plain text, then its overview and title from a short call of their
+    /// own. See `GeneratedSummaryHeader` for why it is not one structured reply.
+    ///
+    /// On a busy meeting the on-device model can spend the whole output on the first sections
+    /// and never reach the rest. Those are then written one at a time, each with a share of
+    /// the output, and the section the limit cut off is trimmed back to whole items. Writing
+    /// every section on its own from the start reads worse: the model copies more of the
+    /// material verbatim when it sees only one section.
+    private func summarizeAsDocument(
+        format: String,
+        instructions: String,
+        prompt: String,
+        maximumTokens: Int,
+        emit: @escaping @Sendable (MeetingSummary) -> Void
+    ) async throws -> MeetingSummary {
+        func draft(_ text: String) -> MeetingSummary {
+            MeetingSummary.cleaned(title: "", overview: "", document: text)
+        }
+
+        var whole = ""
+        let session = LanguageModelSession(model: model, instructions: instructions)
+        for try await snapshot in session.streamResponse(
+            to: prompt, options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: maximumTokens)
+        ) {
+            try Task.checkCancellation()
+            whole = snapshot.content
+            let summary = draft(whole)
+            if summary.document != nil { emit(summary) }
+        }
+
+        let sections = DocumentSections.match(draft(whole).document ?? "", to: format)
+        var parts = sections.map(\.written)
+        // Rebuilt from the format's sections even when all are there, which drops a section
+        // the model wrote twice and anything it added outside the format.
+        if sections.count > 1, parts.contains(where: { $0 != nil }) {
+            whole = parts.compactMap { $0 }.joined(separator: "\n\n")
+        }
+        if sections.count > 1, parts.contains(nil) {
+            if let cut = parts.lastIndex(where: { $0 != nil }), let text = parts[cut] {
+                parts[cut] = DocumentSections.trimmingCutOff(text)
+            }
+            let share = max(250, maximumTokens / sections.count)
+            for (index, section) in sections.enumerated() where parts[index] == nil {
+                try Task.checkCancellation()
+                // The heading is written here, not by the model: asked for one section, it
+                // tends to open with the first heading of the format whichever section it is on.
+                guard let heading = DocumentSections.heading(of: section.format) else { continue }
+                // A fresh session, so what was written so far does not take the material's room.
+                let session = LanguageModelSession(model: model, instructions: instructions)
+                var text = ""
+                func part() -> String {
+                    let content = DocumentSections.content(text, level: heading.level)
+                    return content.isEmpty ? heading.line : heading.line + "\n" + content
+                }
+                for try await snapshot in session.streamResponse(
+                    to: Prompts.sectionPrompt(prompt, section: section.format),
+                    options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: share)
+                ) {
+                    try Task.checkCancellation()
+                    text = snapshot.content
+                    var shown = parts
+                    shown[index] = part()
+                    emit(draft(shown.compactMap { $0 }.joined(separator: "\n\n")))
+                }
+                // Nothing at all for a section reads as a bug, so the heading stays even then.
+                parts[index] = part()
+            }
+            // Headings alone are not a summary.
+            let hasContent = zip(sections, parts).contains { section, part in
+                guard let part, let heading = DocumentSections.heading(of: section.format) else { return false }
+                return !DocumentSections.content(part, level: heading.level).isEmpty
+            }
+            whole = hasContent ? parts.compactMap { $0 }.joined(separator: "\n\n") : ""
+        }
+        // Empty is passed on rather than thrown here, so `Summarizer` handles it the same way
+        // for every backend.
+        guard let document = draft(whole).document else { return MeetingSummary() }
+
+        let headerSession = LanguageModelSession(model: model, instructions: instructions)
+        return try await Self.collect(
+            headerSession.streamResponse(
+                to: Prompts.headerPrompt(document: document),
+                generating: GeneratedSummaryHeader.self,
+                options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 300)
+            ),
+            partial: { MeetingSummary.cleaned(title: $0.title ?? "", overview: $0.overview ?? "", document: document) },
+            complete: {
+                let header = try GeneratedSummaryHeader($0)
+                return MeetingSummary.cleaned(title: header.title, overview: header.overview, document: document)
+            },
+            emit: emit
         )
     }
 

@@ -84,6 +84,10 @@ nonisolated enum Prompts {
         blocks, no links.
         - Keep it short unless the format asks for more: list items of one sentence, \
         paragraphs of two or three.
+        - Write in your own words. Never copy timestamps or the "Topic:", "Decision:" and \
+        "Task" labels of the notes into the document.
+        - Keep the whole document under 400 words. Give each section at most 8 list items, \
+        the most important first, so that every section of the format gets written.
         """
 
     /// Always the end of the instructions, with no markers around it: the on-device model
@@ -143,6 +147,31 @@ nonisolated enum Prompts {
             """
     }
 
+    /// Second step of a summary in the user's format on the on-device model: the document is
+    /// written, and this asks for its overview and title. The write-up is all the material,
+    /// so the facts rule still holds.
+    static func headerPrompt(document: String) -> String {
+        """
+        A write-up of the meeting in the user's format:
+        <<<
+        \(fenceSafe(document))
+        >>>
+
+        Give the overview and the title of this meeting, using only facts from the write-up.
+        """
+    }
+
+    /// One section of the format, for the sections a whole write-up did not reach.
+    static func sectionPrompt(_ prompt: String, section: String) -> String {
+        """
+        \(prompt)
+
+        This time write only the content of one section of the format, without its heading \
+        and without any other section. Keep to the most important points. The section:
+        \(fenceSafe(section))
+        """
+    }
+
     /// For models without guided generation: the shape `GeneratedSummary` enforces on the
     /// system model, spelled out. Keep the two in step.
     static let summaryJSONFormat = """
@@ -165,7 +194,7 @@ nonisolated enum Prompts {
         and null when unclear.
         """
 
-    /// The same for a summary in the user's format, `GeneratedDocumentSummary`.
+    /// The same for a summary in the user's format.
     static let documentJSONFormat = """
         Reply with a single JSON object and nothing else: no Markdown around it, no code fence, \
         no text before or after it. Use exactly these keys, in this order:

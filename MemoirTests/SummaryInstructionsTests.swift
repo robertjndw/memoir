@@ -831,3 +831,131 @@ private nonisolated final class CapturingIntelligence: Intelligence {
         }
     }
 }
+
+// MARK: - Repairing a document
+
+@Suite struct DocumentSectionsTests {
+    private let format = "## Topics\n(One paragraph)\n\n## Decisions\n(What was agreed)\n\n## Next Steps\n(Who does what)"
+
+    @Test func theFormatSplitsAtItsTopLevelHeadings() {
+        #expect(DocumentSections.split(format) == [
+            "## Topics\n(One paragraph)", "## Decisions\n(What was agreed)", "## Next Steps\n(Who does what)",
+        ])
+        // Subheadings stay inside their section, and text above the first heading with the first.
+        #expect(DocumentSections.split("Intro\n## A\n### A1\nx\n## B") == ["Intro\n## A\n### A1\nx", "## B"])
+        #expect(DocumentSections.split("No headings here") == ["No headings here"])
+    }
+
+    @Test func sectionsAreMatchedByTitleInFormatOrderAndOnlyOnce() {
+        let document = "## Decisions\n- Ship\n\n## :text.alignleft: topics\nWe talked.\n\n## Decisions\n- Again"
+        let matched = DocumentSections.match(document, to: format)
+        #expect(matched.map(\.written) == ["## :text.alignleft: topics\nWe talked.", "## Decisions\n- Ship", nil])
+    }
+
+    @Test func contentDropsTheHeadingTheModelOpenedWithAndStopsAtTheNextSection() {
+        let written = "## Topics\n\n- One\n### Detail\n- Two\n## Decisions\n- Not this"
+        #expect(DocumentSections.content(written, level: 2) == "- One\n### Detail\n- Two")
+        #expect(DocumentSections.content("  \n", level: 2).isEmpty)
+    }
+
+    @Test func aCutOffSectionLosesItsHalfLineAndKeepsTheFirstItems() {
+        let items = (1...12).map { "- Point \($0)." }.joined(separator: "\n")
+        let cut = DocumentSections.trimmingCutOff("## Key Points\n" + items + "\n- Half writ")
+        let kept = cut.split(separator: "\n")
+        #expect(kept.first == "## Key Points")
+        #expect(kept.count == 1 + DocumentSections.maximumItems)
+        #expect(kept.last == "- Point \(DocumentSections.maximumItems).")
+        // A finished last line stays.
+        #expect(DocumentSections.trimmingCutOff("## A\n- Done.") == "## A\n- Done.")
+    }
+
+    @Test func markersCopiedFromTheMaterialComeOut() {
+        let copied = """
+            - [00:04] Topic: philippi joined
+            - [1:02:03] Decision: Ship on Friday
+            - [12:30] Task (Maya): draft the plan
+            - Task: rebase the PR
+            1. [00:10] You: we start
+            - Decisions about the roadmap stay as they are
+            [00:20] Plain line
+            """
+        #expect(DocumentSections.strippingMaterialMarkers(copied) == """
+            - Philippi joined
+            - Ship on Friday
+            - **Maya**: draft the plan
+            - Rebase the PR
+            1. You: we start
+            - Decisions about the roadmap stay as they are
+            Plain line
+            """)
+    }
+
+    @Test func hintLinesTheModelCopiedComeOut() {
+        let template = "## Topics\n(One paragraph)\n\n## Decisions\n(What was agreed)"
+        let document = "## Topics\n(One paragraph)\n\nWe talked.\n\n## Decisions\n- (What was agreed) stays inside an item"
+        #expect(Summarizer.removingHints(of: template, from: document)
+            == "## Topics\nWe talked.\n\n## Decisions\n- (What was agreed) stays inside an item")
+    }
+}
+
+// MARK: - Summarizer with a template
+
+@Suite struct DocumentSummarizerTests {
+    /// Answers every summary with a fixed one and remembers the format it was given.
+    private final class Backend: GenerationBackend, @unchecked Sendable {
+        let reply: MeetingSummary
+        private(set) var format: String??
+
+        init(reply: MeetingSummary) { self.reply = reply }
+
+        func budget(sample: String) async -> ContextBudget { ContextBudget(contextSize: 4096, estimator: TokenEstimator()) }
+        func overhead(_ kind: GenerationKind, instructions: String, budget: ContextBudget) async -> Int { 100 }
+        func summarize(
+            instructions: String, prompt: String, maximumTokens: Int, format: String?,
+            emit: @escaping @Sendable (MeetingSummary) -> Void
+        ) async throws -> MeetingSummary {
+            self.format = format
+            return reply
+        }
+        func condense(instructions: String, prompt: String, maximumTokens: Int) async throws -> String { "" }
+        func choose(instructions: String, prompt: String, labels: [String], maximumTokens: Int) async throws -> String { "" }
+    }
+
+    private func request(template: String?) -> SummaryRequest {
+        var request = SummaryRequest(
+            lines: [TranscriptLine(speaker: .me, start: 0, end: 1, text: "We ship on Friday.")],
+            attendees: [], date: .now, locale: Locale(identifier: "en_US")
+        )
+        if let template { request.instructions = SummaryInstructions(usesTemplate: true, template: template) }
+        return request
+    }
+
+    @Test func aTemplateSummaryWithoutADocumentFailsInsteadOfReplacingTheOldOne() async {
+        let backend = Backend(reply: MeetingSummary(title: "T", overview: "Only an overview."))
+        let summarizer = Summarizer(backend: backend, request: request(template: "## :flag red: Topics\n(What)"), emit: { _ in })
+        await #expect(throws: IntelligenceError.emptyDocument) { try await summarizer.run() }
+    }
+
+    @Test func theBackendGetsTheFormatWithoutIconsAndTheDocumentGetsThemBack() async throws {
+        let backend = Backend(reply: MeetingSummary(title: "T", overview: "O", document: "## Topics\n- Ship"))
+        let summarizer = Summarizer(backend: backend, request: request(template: "## :flag red: Topics\n(What)"), emit: { _ in })
+        let summary = try await summarizer.run()
+        #expect(backend.format == "## Topics\n(What)")
+        #expect(summary.document == "## :flag red: Topics\n- Ship")
+    }
+
+    @Test func theStandardSectionsNeedNoDocument() async throws {
+        let backend = Backend(reply: MeetingSummary(title: "T", overview: "O", keyPoints: ["Ship"]))
+        let summary = try await Summarizer(backend: backend, request: request(template: nil), emit: { _ in }).run()
+        #expect(backend.format == .some(nil))
+        #expect(summary.keyPoints == ["Ship"])
+    }
+
+    @Test func theStandardTemplateCarriesTheColoursTheSummaryPaneDraws() {
+        let headings = SummaryDocument.blocks(in: SummaryTemplate.standard.text).compactMap { block -> SectionSymbol? in
+            if case .heading(_, let text) = block { SectionSymbol.split(text).symbol } else { nil }
+        }
+        #expect(headings == [SummaryTemplate.keyPointsSymbol, SummaryTemplate.decisionsSymbol, SummaryTemplate.actionItemsSymbol])
+        #expect(headings.allSatisfy { $0.color != nil })
+    }
+}
