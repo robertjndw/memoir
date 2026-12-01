@@ -233,7 +233,7 @@ struct IntelligenceModelTests {
         #expect(!summary.title.isEmpty && !summary.overview.isEmpty)
         #expect(summary.keyPoints.isEmpty && summary.actionItems.isEmpty)
         let headings = SummaryDocument.blocks(in: document).compactMap { block -> String? in
-            if case .heading(_, let text) = block { text } else { nil }
+            if case .heading(_, let text) = block { SectionSymbol.split(text).title } else { nil }
         }
         #expect(headings == ["Topics", "Decisions", "Next Steps", "Open Questions"])
         // The descriptions in parentheses are for the model, not for the reader.

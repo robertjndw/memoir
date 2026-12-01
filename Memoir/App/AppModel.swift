@@ -76,6 +76,9 @@ final class AppModel {
     private(set) var recordingState: RecordingState = .idle
     private(set) var recordingStartDate: Date?
     private(set) var levels = AudioLevels()
+    /// Fed for the whole recording, not just while a waveform is on screen, so one that
+    /// appears mid-recording already shows the last few seconds.
+    @ObservationIgnored let levelHistory = LevelHistory()
     /// Final lines of the recording in progress, in time order.
     private(set) var liveLines: [TranscriptLine] = []
     /// Text still being revised by the recognizer, per speaker.
@@ -325,6 +328,7 @@ final class AppModel {
         liveWords = [:]
         volatileText = [:]
         levels = AudioLevels()
+        levelHistory.reset()
         recordingStartDate = now
         recordingState = .recording(meeting.id)
         services.detector.setRecording(true)
@@ -334,7 +338,9 @@ final class AppModel {
 
         levelsTask = Task { [weak self] in
             for await levels in streams.levels {
-                self?.levels = levels
+                guard let self else { return }
+                self.levels = levels
+                levelHistory.record(levels, at: .now, silencing: silencedSources)
             }
         }
         // Ends by itself: the recorder finishes the stream when it stops.
@@ -497,6 +503,12 @@ final class AppModel {
         try? context.save()
         guard let meetingID, let meeting = meeting(with: meetingID) else { return .notStarted }
         return meeting.hasAudio ? .saved(meetingID) : .savedWithoutAudio(meetingID)
+    }
+
+    /// Sources whose meter should read as silence. After a mute the microphone meter still
+    /// takes its release time to fall, which would draw as speech that was never recorded.
+    private var silencedSources: Set<AudioSource> {
+        isMicrophoneMuted ? unavailableSources.union([.microphone]) : unavailableSources
     }
 
     func toggleMicrophoneMuted() async {
@@ -812,6 +824,43 @@ final class AppModel {
         meeting.speakerNames = names
         try? context.save()
         contentChanged(in: meeting.id)
+    }
+
+    /// Names given to speakers in other meetings, most recent first. People who meet without a
+    /// calendar invite, around one microphone, are usually the same few people every time.
+    func recentSpeakerNames(excluding meeting: Meeting, limit: Int = 8) -> [String] {
+        let id = meeting.id
+        var descriptor = FetchDescriptor<Meeting>(
+            predicate: #Predicate { $0.speakerNamesData != nil && $0.id != id },
+            sortBy: [SortDescriptor(\.startDate, order: .reverse)]
+        )
+        // Enough meetings to find the regulars without decoding the whole library.
+        descriptor.fetchLimit = 40
+        let meetings = (try? context.fetch(descriptor)) ?? []
+        var seen = Set<String>()
+        var names: [String] = []
+        for other in meetings {
+            for name in other.speakerNames.sorted(by: { $0.key < $1.key }).map(\.value) {
+                let key = SpeakerNameSuggestions.normalized(name)
+                guard !key.isEmpty, seen.insert(key).inserted else { continue }
+                names.append(name)
+                if names.count == limit { return names }
+            }
+        }
+        return names
+    }
+
+    /// The people who usually speak in the meeting's project, most frequent first, along with
+    /// that project. Falls back to the suggested project, since in-person meetings usually get
+    /// named before anyone files them, and a wrong guess only means a few unhelpful names.
+    func speakerRegulars(for meeting: Meeting) -> (project: Project, regulars: [SpeakerRegular])? {
+        guard let project = meeting.project ?? suggestedProject(for: meeting) else { return nil }
+        let names = project.meetings
+            .filter { $0.id != meeting.id && $0.speakerNamesData != nil }
+            .sorted { $0.startDate > $1.startDate }
+            .map { $0.speakerNames.sorted { $0.key < $1.key }.map(\.value) }
+        let regulars = SpeakerRegulars.rank(names)
+        return regulars.isEmpty ? nil : (project, regulars)
     }
 
     /// Whether a numbered voice can be picked as the user. Only when the recording could not
@@ -1295,6 +1344,7 @@ extension AppModel {
         unavailableSources = unavailable
         isMicrophoneMuted = microphoneMuted
         mutedSince = microphoneMuted ? elapsed : nil
+        levelHistory.simulateConversation { [weak self] in self?.silencedSources ?? [] }
     }
 
     /// For the transitional states that have no data of their own.

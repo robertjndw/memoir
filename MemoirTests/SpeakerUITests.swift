@@ -71,6 +71,205 @@ struct SpeakerUITests {
         #expect(SpeakerNameSuggestions.suggestions(attendees: attendees, speakerNames: [:], query: "  ") == attendees)
     }
 
+    @Test func suggestionsLeaveOutExcludedNames() {
+        let names = ["Maya Chen", "Jonas Weber", "Priya Raman"]
+        #expect(SpeakerNameSuggestions.suggestions(attendees: names, speakerNames: [1: "Priya Raman"], excluding: ["maya chen"])
+            == ["Jonas Weber"])
+    }
+
+    // MARK: - Project regulars
+
+    @Test func regularsAreRankedByHowManyMeetingsTheySpokeIn() {
+        // Newest meeting first.
+        let regulars = SpeakerRegulars.rank([
+            ["Sam Okafor", "Maya Chen"],
+            ["Maya Chen", "Jonas Weber"],
+            ["Jonas Weber", "maya chen"],
+        ])
+        #expect(regulars == [
+            SpeakerRegular(name: "Maya Chen", meetings: 3),
+            SpeakerRegular(name: "Jonas Weber", meetings: 2),
+            SpeakerRegular(name: "Sam Okafor", meetings: 1),
+        ])
+    }
+
+    @Test func regularsTieGoesToWhoeverSpokeMostRecently() {
+        let regulars = SpeakerRegulars.rank([["Priya"], ["Lena"], ["Priya", "Lena"]])
+        #expect(regulars.map(\.name) == ["Priya", "Lena"])
+    }
+
+    @Test func regularsCountOncePerMeetingAndSkipBlanks() {
+        let regulars = SpeakerRegulars.rank([["Zoë", "ZOE", " "], ["zoe"]])
+        // Spelled as most recently written.
+        #expect(regulars == [SpeakerRegular(name: "Zoë", meetings: 2)])
+    }
+
+    @Test func attendeesWhoUsuallySpeakComeFirst() {
+        let regulars = [SpeakerRegular(name: "Priya Raman", meetings: 4), SpeakerRegular(name: "maya chen", meetings: 2)]
+        let attendees = ["Ana", "Maya Chen", "Bo", "Priya Raman"]
+        #expect(SpeakerRegulars.ordered(attendees, by: regulars) == ["Priya Raman", "Maya Chen", "Ana", "Bo"])
+        #expect(SpeakerRegulars.ordered(attendees, by: []) == attendees)
+    }
+
+    // MARK: - Roster
+
+    private func said(
+        _ voice: Int?, _ start: TimeInterval, _ end: TimeInterval, _ text: String,
+        speaker: Speaker = .unknown, name: String? = nil
+    ) -> TranscriptLine {
+        TranscriptLine(speaker: speaker, start: start, end: end, text: text, voice: voice, name: name)
+    }
+
+    @Test func rosterListsVoicesInSpeakingOrderWithShares() {
+        let lines = [
+            said(nil, 0, 2, "Hello there", speaker: .me),
+            said(2, 2, 6, "First words from two"),
+            said(1, 6, 8, "Then one", name: "Maya"),
+            said(2, 8, 10, "Two again"),
+        ]
+        let profiles = SpeakerRoster.profiles(from: lines)
+        #expect(profiles.map(\.voice) == [2, 1])
+        #expect(profiles[0].talkTime == 6)
+        #expect(profiles[0].share == 0.6)
+        #expect(profiles[1].label == "Maya")
+        #expect(profiles[1].isNamed)
+        #expect(!profiles[0].isNamed)
+        #expect(profiles[0].label == "Speaker 2")
+    }
+
+    @Test func theUsersMicrophoneInACallHasAShareThatCompletesTheStrip() throws {
+        let lines = [
+            said(nil, 0, 3, "Hello there", speaker: .me),
+            said(1, 3, 6, "From one", speaker: .others),
+            said(nil, 6, 7, "Right", speaker: .me),
+            said(2, 7, 10, "From two", speaker: .others),
+        ]
+        let user = try #require(SpeakerRoster.userShare(from: lines))
+        #expect(user.talkTime == 4)
+        #expect(user.firstStart == 0)
+        let shares = SpeakerRoster.profiles(from: lines).map(\.share) + [user.share]
+        #expect(abs(shares.reduce(0, +) - 1) < 1e-9)
+        // The card steps through numbered voices only, so the user never appears there.
+        #expect(SpeakerRoster.profiles(from: lines).map(\.voice) == [1, 2])
+    }
+
+    @Test func noUserShareWithoutUnnumberedMicrophoneLines() {
+        // In person, the user is a numbered voice and already has a profile.
+        let inPerson = [said(1, 0, 2, "Mine", speaker: .me), said(2, 2, 4, "Theirs")]
+        #expect(SpeakerRoster.userShare(from: inPerson) == nil)
+        #expect(SpeakerRoster.userShare(from: []) == nil)
+        // Others without a voice number are not the user.
+        #expect(SpeakerRoster.userShare(from: [said(nil, 0, 2, "Them", speaker: .others)]) == nil)
+    }
+
+    @Test func userShareOfSilentTranscriptIsZero() {
+        #expect(SpeakerRoster.userShare(from: [said(nil, 5, 5, "Hm", speaker: .me)])?.share == 0)
+    }
+
+    @Test func theUsersOwnVoiceCountsAsNamed() {
+        let profiles = SpeakerRoster.profiles(from: [said(3, 0, 4, "Mine", speaker: .me)])
+        #expect(profiles.first?.isNamed == true)
+        #expect(profiles.first?.label == "You")
+    }
+
+    @Test func samplesAreTheWordiestLinesInSpokenOrder() {
+        let lines = [
+            said(1, 0, 1, "Yes."),
+            said(1, 2, 6, "This one has quite a few words in it"),
+            said(1, 7, 8, "Okay then."),
+            said(1, 9, 12, "A medium sized line here"),
+            said(1, 13, 16, "Another line with several words"),
+        ]
+        #expect(SpeakerRoster.samples(from: lines).map(\.start) == [2, 9, 13])
+    }
+
+    @Test func clipPrefersARealSentenceAndIsCapped() {
+        let lines = [
+            said(1, 0, 1, "Short but wordy wordy wordy wordy wordy wordy"),
+            said(1, 5, 30, "A long stretch of talking"),
+        ]
+        #expect(SpeakerRoster.clip(from: lines) == 5...(5 + SpeakerRoster.clipLength))
+        // Nothing long enough: the longest line still beats no clip at all.
+        #expect(SpeakerRoster.clip(from: [said(1, 3, 4, "Hi"), said(1, 6, 7.5, "Sure")]) == 6...7.5)
+    }
+
+    // MARK: - Name clues
+
+    @Test func introductionsNameTheSpeaker() {
+        let lines = [
+            said(1, 0, 2, "Hi everyone, I'm Maya and I run design."),
+            said(2, 3, 5, "Jonas here, from support."),
+        ]
+        let clues = SpeakerNameClues.clues(in: lines, candidates: ["Maya Chen", "Jonas Weber"])
+        #expect(clues[1] == SpeakerNameClue(name: "Maya Chen", reason: .introduced))
+        #expect(clues[2] == SpeakerNameClue(name: "Jonas Weber", reason: .introduced))
+    }
+
+    @Test func whoeverAnswersTheirNameIsLikelyThem() {
+        let lines = [
+            said(nil, 0, 2, "Priya, what do you think?", speaker: .me),
+            said(3, 2, 4, "I think it works."),
+        ]
+        let clues = SpeakerNameClues.clues(in: lines, candidates: ["Priya Raman"])
+        #expect(clues[3] == SpeakerNameClue(name: "Priya Raman", reason: .addressed))
+    }
+
+    @Test func cluesIgnoreAccentsAndCase() {
+        let lines = [said(1, 0, 2, "this is zoe speaking")]
+        #expect(SpeakerNameClues.clues(in: lines, candidates: ["Zoë Park"])[1]?.name == "Zoë Park")
+    }
+
+    @Test func ambiguousEvidenceSuggestsNothing() {
+        // Both voices answered after the name was said once each.
+        let lines = [
+            said(nil, 0, 1, "Maya?", speaker: .me),
+            said(1, 1, 2, "Yes?"),
+            said(nil, 2, 3, "Sorry, Maya, I meant the other thing.", speaker: .me),
+            said(2, 3, 4, "Oh."),
+        ]
+        #expect(SpeakerNameClues.clues(in: lines, candidates: ["Maya Chen"]).isEmpty)
+    }
+
+    @Test func talkingAboutSomeoneIsNotBeingThem() {
+        let lines = [
+            said(1, 0, 2, "Jonas, can you take this?"),
+            said(2, 2, 4, "Sure, I'll ask Jonas about the numbers later."),
+        ]
+        // Voice 2 answered the name but then talks about Jonas, which cancels out.
+        #expect(SpeakerNameClues.clues(in: lines, candidates: ["Jonas Weber"])[2] == nil)
+    }
+
+    @Test func namesInsideOtherWordsDoNotCount() {
+        let lines = [said(1, 0, 2, "I'm Annabelle's manager")]
+        #expect(SpeakerNameClues.clues(in: lines, candidates: ["Anna Berg"]).isEmpty)
+    }
+
+    // MARK: - Clips
+
+    @Test func clipPlaysThenAnyOtherSeekEndsIt() {
+        let playback = PlaybackController.preview(at: 0, of: 60)
+        playback.playClip(10...14)
+        #expect(playback.isPlaying)
+        #expect(playback.clip == 10...14)
+        #expect(playback.currentTime == 10)
+        playback.seek(to: 30)
+        #expect(playback.clip == nil)
+        #expect(playback.isPlaying)
+        playback.stopClip()
+        // Not a clip any more, so stopping a clip leaves the listener's playback alone.
+        #expect(playback.isPlaying)
+        playback.unload()
+    }
+
+    @Test func stoppingAClipPauses() {
+        let playback = PlaybackController.preview(at: 0, of: 60)
+        playback.playClip(10...14)
+        playback.stopClip()
+        #expect(!playback.isPlaying)
+        #expect(playback.clip == nil)
+        playback.unload()
+    }
+
     // MARK: - Optional model controller
 
     @Test func installReportsProgressThenInstalled() async {

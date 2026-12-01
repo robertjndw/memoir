@@ -189,7 +189,7 @@ private struct HoverCapsule<Content: View>: View {
 }
 
 /// Type to filter the projects, Return files the meeting in the highlighted one. A name that
-/// no project has yet can be created and filed in one go. Modelled on `SpeakerRenamePopover`.
+/// no project has yet can be created and filed in one go. Modelled on `SpeakerNamingCard`.
 struct ProjectPickerPopover: View {
     let meeting: Meeting
 
@@ -374,16 +374,16 @@ private struct PickerRow<Content: View>: View {
 
 #Preview("Chip, all colors") {
     @Previewable @State var model = AppModel.preview(samples: true) { model in
-        for color in ProjectColor.allCases {
-            let meeting = Meeting(title: color.rawValue)
+        for color in ProjectColor.presets {
+            let meeting = Meeting(title: color.storedValue)
             model.context.insert(meeting)
-            meeting.project = model.createProject(name: color.rawValue.capitalized, color: color, symbol: "star")
+            meeting.project = model.createProject(name: color.storedValue.capitalized, color: color, symbol: "star")
         }
     }
     @Previewable @State var isPresented = false
     VStack(alignment: .leading, spacing: 6) {
-        ForEach(ProjectColor.allCases, id: \.self) { color in
-            ProjectChip(meeting: model.previewMeeting(color.rawValue), isPickerPresented: $isPresented)
+        ForEach(ProjectColor.presets, id: \.self) { color in
+            ProjectChip(meeting: model.previewMeeting(color.storedValue), isPickerPresented: $isPresented)
         }
     }
     .padding()

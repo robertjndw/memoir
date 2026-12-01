@@ -461,7 +461,8 @@ private struct SymbolMenu: View {
             Menu("Color") {
                 Button("Gray") { change(.color(nil)) }
                 Divider()
-                ForEach(ProjectColor.allCases, id: \.self) { color in
+                // "Gray" above already means no colour, so the gray preset would be a second Gray.
+                ForEach(ProjectColor.presets.filter { $0 != .gray }, id: \.self) { color in
                     Button {
                         change(.color(color))
                     } label: {
@@ -626,7 +627,7 @@ private struct InstructionsTextEditor: View {
 
 #Preview("Project following general") {
     SummaryInstructionsEditor(
-        scope: .project(name: "Apollo", symbol: "airplane", color: .indigo),
+        scope: .project(name: "Apollo", symbol: "airplane", color: .blue),
         current: nil,
         general: SummaryInstructions(guidance: "Write in British English.")
     ) { _ in }

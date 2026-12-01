@@ -77,6 +77,11 @@ struct LibrarySidebar: View {
             .foregroundStyle(.secondary)
             .help("Create a project (Shift-Command-N)")
         }
+        .task {
+            // Reading the system's symbol list takes a few dozen milliseconds, which would
+            // otherwise land on the main thread the first time Edit Project opens.
+            Task.detached(priority: .utility) { _ = SymbolCatalog.shared }
+        }
         .confirmationDialog(
             "Delete this project?",
             isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),

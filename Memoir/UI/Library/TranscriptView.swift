@@ -6,6 +6,8 @@ struct TranscriptView: View {
     var playback: PlaybackController
     /// Set by the Find command. Cleared here once the field has taken focus.
     @Binding var findRequested: Bool
+    /// Set by the Name Speakers command. Cleared by the speaker strip once it opens.
+    @Binding var namingRequested: Bool
 
     @Environment(AppModel.self) private var model
     @State private var query = ""
@@ -32,6 +34,7 @@ struct TranscriptView: View {
                 }
                 if !isLive {
                     EnhancementStatusBar(meeting: meeting)
+                    speakers(lines: lines)
                 }
                 // A new transcription gives every line a new ID, so the first one changing is
                 // when it has arrived. Keyed the same while live, because the saved lines keep
@@ -106,6 +109,25 @@ struct TranscriptView: View {
         }
     }
 
+
+    // MARK: - Speakers
+
+    /// Hidden while speakers are being identified, since the numbers are about to change.
+    @ViewBuilder
+    private func speakers(lines: [TranscriptLine]) -> some View {
+        let profiles = SpeakerRoster.profiles(from: lines)
+        if !profiles.isEmpty, model.enhancing[meeting.id] == nil {
+            SpeakerStrip(
+                meeting: meeting,
+                profiles: profiles,
+                user: SpeakerRoster.userShare(from: lines),
+                playback: playback.isLoaded ? playback : nil,
+                namingRequested: $namingRequested
+            )
+            .transition(.opacity)
+            Divider()
+        }
+    }
 
     // MARK: - Find
 
@@ -188,7 +210,7 @@ struct TranscriptView: View {
 #if DEBUG
 #Preview("Transcript") {
     @Previewable @State var model = AppModel.preview(samples: true)
-    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -196,7 +218,7 @@ struct TranscriptView: View {
 
 #Preview("Find open") {
     @Previewable @State var model = AppModel.preview(samples: true)
-    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(true))
+    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(true), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -204,7 +226,7 @@ struct TranscriptView: View {
 
 #Preview("Speakers") {
     @Previewable @State var model = AppModel.preview(samples: true)
-    TranscriptView(meeting: model.previewMeeting("Planning Sync"), playback: PlaybackController(), findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Planning Sync"), playback: PlaybackController(), findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -212,7 +234,7 @@ struct TranscriptView: View {
 
 #Preview("In person") {
     @Previewable @State var model = AppModel.preview(samples: true)
-    TranscriptView(meeting: model.previewMeeting("Roadmap Workshop"), playback: PlaybackController(), findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Roadmap Workshop"), playback: PlaybackController(), findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -222,7 +244,7 @@ struct TranscriptView: View {
     @Previewable @State var model = AppModel.preview(samples: true) {
         $0.simulateEnhancing($0.previewMeeting("Design Review"))
     }
-    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -232,7 +254,7 @@ struct TranscriptView: View {
     @Previewable @State var model = AppModel.preview(samples: true) {
         $0.simulateEnhancementError($0.previewMeeting("Planning Sync"), message: "The speaker model could not be loaded.")
     }
-    TranscriptView(meeting: model.previewMeeting("Planning Sync"), playback: PlaybackController(), findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Planning Sync"), playback: PlaybackController(), findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -241,7 +263,7 @@ struct TranscriptView: View {
 #Preview("Playing") {
     @Previewable @State var model = AppModel.preview(samples: true)
     @Previewable @State var playback = PlaybackController.preview(at: 18, of: 42 * 60, playing: true)
-    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: playback, findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: playback, findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -250,7 +272,7 @@ struct TranscriptView: View {
 #Preview("Paused") {
     @Previewable @State var model = AppModel.preview(samples: true)
     @Previewable @State var playback = PlaybackController.preview(at: 18, of: 42 * 60)
-    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: playback, findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: playback, findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -260,7 +282,7 @@ struct TranscriptView: View {
     @Previewable @State var model = AppModel.preview(samples: true) {
         $0.previewMeeting("Design Review").mutedRanges = [MutedRange(start: 15.5, end: 23)]
     }
-    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -274,7 +296,7 @@ struct TranscriptView: View {
             volatile: [.others: "Works for me, I'll tell"]
         )
     }
-    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -282,7 +304,7 @@ struct TranscriptView: View {
 
 #Preview("Listening") {
     @Previewable @State var model = AppModel.preview { $0.simulateRecording(Meeting(title: "Design Review")) }
-    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Design Review"), playback: PlaybackController(), findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -292,7 +314,7 @@ struct TranscriptView: View {
     @Previewable @State var model = AppModel.preview(samples: true) {
         $0.simulateTranscribing($0.previewMeeting("Voice Note"))
     }
-    TranscriptView(meeting: model.previewMeeting("Voice Note"), playback: PlaybackController(), findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Voice Note"), playback: PlaybackController(), findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)
@@ -300,7 +322,7 @@ struct TranscriptView: View {
 
 #Preview("Audio, no transcript") {
     @Previewable @State var model = AppModel.preview(samples: true)
-    TranscriptView(meeting: model.previewMeeting("Voice Note"), playback: PlaybackController(), findRequested: .constant(false))
+    TranscriptView(meeting: model.previewMeeting("Voice Note"), playback: PlaybackController(), findRequested: .constant(false), namingRequested: .constant(false))
         .environment(model)
         .modelContainer(model.container)
         .frame(width: 720, height: 480)

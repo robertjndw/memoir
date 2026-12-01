@@ -1,3 +1,4 @@
+import AppKit
 import SwiftData
 import SwiftUI
 
@@ -17,8 +18,6 @@ struct ProjectEditPopover: View {
         _name = State(initialValue: project.name)
     }
 
-    private let symbolColumns = Array(repeating: GridItem(.fixed(28), spacing: 6), count: 8)
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             TextField("Name", text: $name)
@@ -30,30 +29,20 @@ struct ProjectEditPopover: View {
                 .onExitCommand { dismiss() }
                 .accessibilityLabel("Project name")
 
-            HStack(spacing: 6) {
-                ForEach(ProjectColor.allCases, id: \.self) { color in
-                    ColorSwatch(color: color, isSelected: project.color == color) {
-                        model.updateProject(project, color: color)
-                    }
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Color")
+            ProjectColorPicker(selection: Binding(
+                get: { project.color },
+                set: { model.updateProject(project, color: $0) }
+            ))
 
             Divider()
 
-            LazyVGrid(columns: symbolColumns, alignment: .leading, spacing: 6) {
-                ForEach(ProjectSymbols.all, id: \.self) { symbol in
-                    SymbolButton(symbol: symbol, color: project.color, isSelected: project.symbol == symbol) {
-                        model.updateProject(project, symbol: symbol)
-                    }
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Symbol")
+            SymbolPicker(
+                selection: Binding(get: { project.symbol }, set: { model.updateProject(project, symbol: $0) }),
+                suggestions: ProjectSymbols.suggested,
+                color: project.color
+            )
         }
-        // Exactly the row of swatches, so the name field lines up with it.
-        .frame(width: CGFloat(ProjectColor.allCases.count) * 28 - 6)
+        .frame(width: 320)
         .padding(14)
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: project.colorRaw)
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: project.symbol)
@@ -69,59 +58,123 @@ struct ProjectEditPopover: View {
     }
 }
 
+/// The preset swatches, then one that picks any colour with the system colour panel.
+private struct ProjectColorPicker: View {
+    @Binding var selection: ProjectColor
+
+    @State private var colorPanel = ColorPanelLink()
+    /// Lets the custom swatch keep its colour while the user tries out a preset.
+    @State private var lastCustom: ProjectColor?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(ProjectColor.presets, id: \.self) { color in
+                ColorSwatch(fill: color.color.gradient, ring: color.color, label: Text(color.name), isSelected: selection == color) {
+                    selection = color
+                }
+            }
+            customSwatch
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Color")
+        .onAppear { lastCustom = selection.isCustom ? selection : nil }
+        .onChange(of: selection) { _, new in
+            if new.isCustom { lastCustom = new } else { colorPanel.detach() }
+        }
+        .onDisappear { colorPanel.detach() }
+    }
+
+    private var customSwatch: some View {
+        let custom = selection.isCustom ? selection : lastCustom
+        return ColorSwatch(
+            fill: custom.map { AnyShapeStyle($0.color.gradient) }
+                ?? AnyShapeStyle(AngularGradient(colors: [.red, .yellow, .green, .teal, .blue, .purple, .pink, .red], center: .center)),
+            ring: custom?.color ?? .secondary,
+            label: Text("Custom Color…"),
+            isSelected: selection.isCustom
+        ) {
+            // Starting from the current preset makes the panel a way to fine-tune it.
+            let start = lastCustom ?? ProjectColor(NSColor(selection.color)) ?? selection
+            selection = start
+            colorPanel.show(start.color) { selection = $0 }
+        }
+    }
+}
+
 private struct ColorSwatch: View {
-    let color: ProjectColor
+    let fill: AnyShapeStyle
+    let ring: Color
+    let label: Text
     let isSelected: Bool
     let action: () -> Void
+
+    init(fill: some ShapeStyle, ring: Color, label: Text, isSelected: Bool, action: @escaping () -> Void) {
+        self.fill = AnyShapeStyle(fill)
+        self.ring = ring
+        self.label = label
+        self.isSelected = isSelected
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
             Circle()
-                .fill(color.color)
-                .frame(width: 16, height: 16)
+                .fill(fill)
+                .frame(width: 20, height: 20)
                 .padding(3)
                 .overlay {
                     if isSelected {
-                        Circle().strokeBorder(color.color, lineWidth: 2)
+                        Circle().strokeBorder(ring, lineWidth: 2)
                     }
                 }
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
-        .help(Text(color.name))
-        .accessibilityLabel(Text(color.name))
+        // Spread over the row, so the swatches line up with the edges of the name field and the symbol grid.
+        .frame(maxWidth: .infinity)
+        .help(label)
+        .accessibilityLabel(label)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
-private struct SymbolButton: View {
-    let symbol: String
-    let color: ProjectColor
-    let isSelected: Bool
-    let action: () -> Void
+/// Hooks the shared colour panel up to one picker. The panel outlives the popover, so the picker
+/// has to unhook it when it closes or a preset is chosen. Otherwise a later drag in the panel
+/// would still recolour the project.
+private final class ColorPanelLink: NSObject {
+    /// NSColorPanel has no getter for its target.
+    private static weak var owner: ColorPanelLink?
+    private var onChange: ((ProjectColor) -> Void)?
 
-    @State private var isHovered = false
+    func show(_ color: Color, onChange: @escaping (ProjectColor) -> Void) {
+        let panel = NSColorPanel.shared
+        // Drop the old target first, or setting the colour below would send it to the previous picker.
+        panel.setTarget(nil)
+        panel.setAction(nil)
+        panel.showsAlpha = false
+        panel.isContinuous = true
+        panel.color = NSColor(color)
+        self.onChange = onChange
+        Self.owner = self
+        panel.setTarget(self)
+        panel.setAction(#selector(colorChanged(_:)))
+        panel.orderFront(nil)
+    }
 
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13))
-                .frame(width: 28, height: 28)
-                .foregroundStyle(isSelected ? AnyShapeStyle(color.isPale ? .black : .white) : AnyShapeStyle(.secondary))
-                .background {
-                    if isSelected {
-                        Circle().fill(color.color)
-                    } else if isHovered {
-                        Circle().fill(.quaternary)
-                    }
-                }
-                .contentShape(.circle)
+    func detach() {
+        guard onChange != nil else { return }
+        onChange = nil
+        let panel = NSColorPanel.shared
+        if Self.owner === self {
+            Self.owner = nil
+            panel.setTarget(nil)
+            panel.setAction(nil)
+            panel.orderOut(nil)
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        // The symbol names are close enough to plain English for VoiceOver.
-        .accessibilityLabel(symbol.replacingOccurrences(of: ".", with: " "))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @objc private func colorChanged(_ sender: NSColorPanel) {
+        if let color = ProjectColor(sender.color) { onChange?(color) }
     }
 }
 
@@ -130,6 +183,19 @@ private struct SymbolButton: View {
     @Previewable @State var model = AppModel.preview(samples: true)
     QueriedProjects { projects in
         if let project = projects.first {
+            ProjectEditPopover(project: project)
+        }
+    }
+    .environment(model)
+    .modelContainer(model.container)
+}
+
+#Preview("Edit project, custom color") {
+    @Previewable @State var model = AppModel.preview(samples: true) { model in
+        model.createProject(name: "Garden", color: .custom(red: 46, green: 139, blue: 87), symbol: "tortoise")
+    }
+    QueriedProjects { projects in
+        if let project = projects.first(where: { $0.name == "Garden" }) {
             ProjectEditPopover(project: project)
         }
     }

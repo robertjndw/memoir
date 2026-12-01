@@ -698,6 +698,16 @@ private nonisolated final class CapturingIntelligence: Intelligence {
         let coloured = SectionSymbol.split(":exclamationmark.triangle orange: Risks")
         #expect(coloured.symbol == SectionSymbol(name: "exclamationmark.triangle", color: .orange))
         #expect(coloured.title == "Risks")
+
+        let custom = SectionSymbol.split(":flag #ff6a3d: Milestones")
+        #expect(custom.symbol == SectionSymbol(name: "flag", color: .custom(red: 0xFF, green: 0x6A, blue: 0x3D)))
+        #expect(custom.title == "Milestones")
+    }
+
+    @Test func aColourDroppedFromTheProjectPaletteStillWorks() {
+        // Templates written before custom colours existed can name a retired preset.
+        let symbol = SectionSymbol.split(":person.2 indigo: People").symbol
+        #expect(symbol?.color?.isCustom == true)
     }
 
     @Test func anythingElseIsLeftAsText() {
@@ -709,7 +719,7 @@ private nonisolated final class CapturingIntelligence: Intelligence {
     }
 
     @Test func theTagRoundTrips() {
-        for symbol in [SectionSymbol(name: "flag"), SectionSymbol(name: "person.2", color: .teal)] {
+        for symbol in [SectionSymbol(name: "flag"), SectionSymbol(name: "person.2", color: .teal), SectionSymbol(name: "flag", color: .custom(red: 1, green: 2, blue: 3))] {
             #expect(SectionSymbol.split("\(symbol.tag) Title").symbol == symbol)
         }
     }
@@ -718,6 +728,7 @@ private nonisolated final class CapturingIntelligence: Intelligence {
         let text = "## :flag red: Milestones\n- :flag: stays in a list\n### :calendar: Dates ##\nPlain"
         #expect(SectionSymbol.stripping(text) == "## Milestones\n- :flag: stays in a list\n### Dates\nPlain")
         #expect(SectionSymbol.stripping("## Topics\n- One") == "## Topics\n- One")
+        #expect(SectionSymbol.stripping("## :flag #FF6A3D: Milestones") == "## Milestones")
     }
 
     @Test func theModelNeverSeesTheTags() {

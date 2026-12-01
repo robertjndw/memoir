@@ -5,8 +5,10 @@ import Foundation
 ///
 ///     ## :checkmark.seal: Decisions
 ///     ## :exclamationmark.triangle orange: Risks
+///     ## :flag #FF6A3D: Milestones
 ///
-/// The colours are the ones projects have. Without one the icon is gray.
+/// The colours are the ones projects have, written as they are stored: a preset's name or
+/// `#RRGGBB`. Without one the icon is gray.
 ///
 /// The model never sees the tag. It is taken out of the format it is given and put back on
 /// the headings it wrote, so an icon does not depend on the model copying the tag exactly.
@@ -17,18 +19,18 @@ nonisolated struct SectionSymbol: Hashable, Sendable {
 
     /// The tag as it is written in a heading.
     var tag: String {
-        color.map { ":\(name) \($0.rawValue):" } ?? ":\(name):"
+        color.map { ":\(name) \($0.storedValue):" } ?? ":\(name):"
     }
 
     /// The symbol and the title of a heading's text. The symbol is nil without a tag. A
     /// colour that does not exist makes the whole thing ordinary text, so a typo shows.
     static func split(_ heading: String) -> (symbol: SectionSymbol?, title: String) {
-        guard let match = heading.wholeMatch(of: /:([a-z0-9]+(?:\.[a-z0-9]+)*)(?:\s+([a-z]+))?:\s*(.*)/) else {
+        guard let match = heading.wholeMatch(of: /:([a-z0-9]+(?:\.[a-z0-9]+)*)(?:\s+([a-z]+|#[0-9A-Fa-f]{6}))?:\s*(.*)/) else {
             return (nil, heading)
         }
         var color: ProjectColor?
         if let name = match.2 {
-            guard let known = ProjectColor(rawValue: String(name)) else { return (nil, heading) }
+            guard let known = ProjectColor(storedValue: String(name)) else { return (nil, heading) }
             color = known
         }
         return (SectionSymbol(name: String(match.1), color: color), String(match.3))
@@ -39,7 +41,7 @@ nonisolated struct SectionSymbol: Hashable, Sendable {
     /// not exist is no symbol, but it is still not part of the title.
     static func stripping(_ markdown: String) -> String {
         mapHeadings(in: markdown) { marks, text in
-            guard let match = text.wholeMatch(of: /:[a-z0-9]+(?:\.[a-z0-9]+)*(?:\s+[A-Za-z]+)?:\s*(.*)/) else { return nil }
+            guard let match = text.wholeMatch(of: /:[a-z0-9]+(?:\.[a-z0-9]+)*(?:\s+(?:[A-Za-z]+|#[0-9A-Fa-f]{6}))?:\s*(.*)/) else { return nil }
             return "\(marks) \(match.1)"
         }
     }
