@@ -114,7 +114,9 @@ struct TranscriptScroller: View {
                 isFollowing = false
             }
             .onChange(of: currentLineID) { old, id in
-                guard tracksPlayback, isFollowing, let id else { return }
+                // A speaker's clip plays from the naming card, which may be anchored to a line
+                // that scrolling would take away.
+                guard tracksPlayback, isFollowing, playback.clip == nil, let id else { return }
                 if old == nil {
                     // No animation for the first highlight after opening the tab or starting from zero.
                     proxy.scrollTo(id, anchor: Self.followAnchor)
@@ -123,7 +125,7 @@ struct TranscriptScroller: View {
                 }
             }
             .onChange(of: playback.seekGeneration) {
-                guard tracksPlayback else { return }
+                guard tracksPlayback, playback.clip == nil else { return }
                 isFollowing = true
                 // The reader publishes the new line a frame later, so look it up directly to
                 // start the scroll right away.

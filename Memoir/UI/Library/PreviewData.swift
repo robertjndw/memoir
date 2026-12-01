@@ -216,8 +216,8 @@ private nonisolated struct PreviewIntelligence: Intelligence {
 extension Meeting {
     /// Sample meetings for previews: one finished with summary and transcript, one without a
     /// summary, one from a few days ago with audio but no transcript, and one whose speakers
-    /// were identified, one of them named. "Onboarding Redesign" holds the review and the
-    /// planning sync, "Finance" the call, and the voice note is in no project.
+    /// were identified, partly named. "Onboarding Redesign" holds the review, the planning
+    /// sync and the workshop, "Finance" the call, and the voice note is in no project.
     @discardableResult
     static func samples(in context: ModelContext) -> [Meeting] {
         let now = Date.now
@@ -268,7 +268,7 @@ extension Meeting {
         workshop.duration = 51 * 60
         workshop.hasAudio = true
         workshop.attendees = ["Maya Chen", "Jonas Weber"]
-        workshop.speakerNames = [2: "Maya Chen"]
+        workshop.speakerNames = [2: "Maya Chen", 3: "Sam Okafor"]
         add(inPersonLines, to: workshop, in: context)
 
         let onboarding = Project(name: "Onboarding Redesign", color: .purple, symbol: "rectangle.on.rectangle")
@@ -277,6 +277,8 @@ extension Meeting {
         context.insert(finance)
         review.project = onboarding
         planning.project = onboarding
+        // So naming the planning sync suggests the people who usually speak in the project.
+        workshop.project = onboarding
         call.project = finance
         // The unfiled voice note shows the suggestion chip.
         voiceNote.suggestedProjectID = onboarding.id
@@ -300,7 +302,7 @@ extension Meeting {
         TranscriptLine(speaker: .others, start: 7, end: 13, text: "I drafted the roadmap. Onboarding is the first big item.", voice: 1),
         TranscriptLine(speaker: .others, start: 14, end: 19, text: "We should keep it to three steps like we said.", voice: 1),
         TranscriptLine(speaker: .others, start: 20, end: 26, text: "From the support side, the permissions step causes most tickets.", voice: 2),
-        TranscriptLine(speaker: .me, start: 27, end: 31, text: "Good to know. Can you send me the numbers?"),
+        TranscriptLine(speaker: .me, start: 27, end: 31, text: "Good to know. Priya, can you send me the numbers?"),
         TranscriptLine(speaker: .others, start: 32, end: 38, text: "I can pull those together by Thursday.", voice: 3),
         TranscriptLine(speaker: .others, start: 39, end: 44, text: "And I'll add the five most common questions.", voice: 2),
     ]

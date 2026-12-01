@@ -32,6 +32,8 @@ struct TranscriptLineRow: View {
     @State private var isHovered = false
     @State private var isNameHovered = false
     @State private var isRenaming = false
+    /// The card starts at this line's speaker but can step on to the others.
+    @State private var namingVoice = 0
 
     static func tint(for speaker: Speaker) -> Color {
         speaker == .me ? .accentColor : .secondary
@@ -97,7 +99,7 @@ struct TranscriptLineRow: View {
         if renamableVoice != nil {
             // Looks like plain text until hovered, like a link, so a long transcript is not full of buttons.
             Button {
-                isRenaming = true
+                startNaming()
             } label: {
                 name
                     .padding(.horizontal, 4)
@@ -120,9 +122,15 @@ struct TranscriptLineRow: View {
 
     @ViewBuilder
     private var renamePopover: some View {
-        if let meeting, let voice = renamableVoice {
-            SpeakerRenamePopover(meeting: meeting, voice: voice)
+        if let meeting, renamableVoice != nil {
+            SpeakerNamingCard(meeting: meeting, voice: $namingVoice, playback: playback)
         }
+    }
+
+    private func startNaming() {
+        guard let voice = renamableVoice else { return }
+        namingVoice = voice
+        isRenaming = true
     }
 
     // MARK: - Line
@@ -173,7 +181,7 @@ struct TranscriptLineRow: View {
         }
         if renamableVoice != nil {
             Button(line.speaker == .me ? "Change Speaker…" : "Rename Speaker…", systemImage: "person.crop.circle") {
-                isRenaming = true
+                startNaming()
             }
             Divider()
         }
@@ -188,7 +196,7 @@ struct TranscriptLineRow: View {
     @ViewBuilder
     private var renameAction: some View {
         if renamableVoice != nil {
-            Button(line.speaker == .me ? "Change Speaker" : "Rename Speaker") { isRenaming = true }
+            Button(line.speaker == .me ? "Change Speaker" : "Rename Speaker") { startNaming() }
         }
     }
 

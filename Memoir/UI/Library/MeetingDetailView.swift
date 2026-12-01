@@ -14,6 +14,7 @@ struct MeetingDetailView: View {
     /// user, which is the only case worth committing.
     @State private var titleBaseline = ""
     @State private var findRequested = false
+    @State private var namingRequested = false
     @State private var isProjectPickerPresented = false
     @FocusState private var titleFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -45,6 +46,20 @@ struct MeetingDetailView: View {
     }
 
     private var isRecording: Bool { model.recordingMeetingID == meeting.id }
+
+    /// Whether there are identified voices to name.
+    private var hasSpeakers: Bool {
+        !isRecording && meeting.segments.contains { $0.voiceIndex != nil }
+    }
+
+    /// Nil when there is nobody to name, which disables the command.
+    private var nameSpeakersAction: (() -> Void)? {
+        guard hasSpeakers else { return nil }
+        return {
+            tab = .transcript
+            namingRequested = true
+        }
+    }
 
     private struct PlayerKey: Hashable {
         var id: UUID
@@ -88,6 +103,7 @@ struct MeetingDetailView: View {
                 tab = .transcript
                 findRequested = true
             },
+            nameSpeakers: nameSpeakersAction,
             chooseProject: { isProjectPickerPresented = true },
             suggestion: model.suggestedProject(for: meeting).map(ProjectMenuItem.init)
         ))
@@ -195,7 +211,12 @@ struct MeetingDetailView: View {
         case .summary:
             SummaryView(meeting: meeting)
         case .transcript:
-            TranscriptView(meeting: meeting, playback: playback, findRequested: $findRequested)
+            TranscriptView(
+                meeting: meeting,
+                playback: playback,
+                findRequested: $findRequested,
+                namingRequested: $namingRequested
+            )
         case .chat:
             ChatView(
                 scope: .meeting(meeting.id),
@@ -228,7 +249,11 @@ struct MeetingDetailView: View {
             )
             .help("Share")
 
-            MoreMenu(meeting: meeting, rename: { titleFocused = true })
+            MoreMenu(
+                meeting: meeting,
+                rename: { titleFocused = true },
+                nameSpeakers: nameSpeakersAction
+            )
         }
     }
 }
@@ -238,6 +263,7 @@ struct MeetingDetailView: View {
 private struct MoreMenu: View {
     let meeting: Meeting
     let rename: () -> Void
+    let nameSpeakers: (() -> Void)?
 
     @Environment(AppModel.self) private var model
     @Environment(\.meetingCommands) private var commands
@@ -258,6 +284,9 @@ private struct MoreMenu: View {
     var body: some View {
         Menu {
             Button("Rename", systemImage: "pencil", action: rename)
+            if let nameSpeakers {
+                Button("Name Speakers…", systemImage: "person.crop.circle.badge.questionmark", action: nameSpeakers)
+            }
             Button("Export as Markdown…", systemImage: "square.and.arrow.down") { commands.export(meeting) }
             Button("Reveal in Finder", systemImage: "folder") { commands.reveal(meeting) }
             MoveToProjectMenu(

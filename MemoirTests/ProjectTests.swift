@@ -162,4 +162,36 @@ import Testing
         let digests = await StoreCorpus(container: model.container).meetings()
         #expect(digests.first?.project?.name == "Artemis")
     }
+
+    @Test func speakerRegularsComeFromTheProjectOrItsSuggestion() throws {
+        let model = makeModel()
+        let apollo = model.createProject(name: "Apollo")
+        let older = addMeeting("Standup", to: model)
+        older.startDate = .now.addingTimeInterval(-2 * 86400)
+        older.speakerNames = [1: "Maya Chen", 2: "Jonas Weber"]
+        older.project = apollo
+        let newer = addMeeting("Standup", to: model)
+        newer.startDate = .now.addingTimeInterval(-86400)
+        newer.speakerNames = [1: "Jonas Weber"]
+        newer.project = apollo
+        let elsewhere = addMeeting("Lunch", to: model)
+        elsewhere.speakerNames = [1: "Sam Okafor"]
+
+        let current = addMeeting("Standup", to: model)
+        current.speakerNames = [3: "Priya Raman"]
+        #expect(model.speakerRegulars(for: current) == nil)
+
+        // Not filed yet, but Memoir suggests Apollo.
+        current.suggestedProjectID = apollo.id
+        let suggested = try #require(model.speakerRegulars(for: current))
+        #expect(suggested.project.id == apollo.id)
+        // The meeting's own names do not count towards the project's regulars.
+        #expect(suggested.regulars == [
+            SpeakerRegular(name: "Jonas Weber", meetings: 2),
+            SpeakerRegular(name: "Maya Chen", meetings: 1),
+        ])
+
+        current.project = apollo
+        #expect(model.speakerRegulars(for: current)?.regulars.count == 2)
+    }
 }
