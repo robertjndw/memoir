@@ -47,9 +47,9 @@ import Testing
     @Test func nextColorSpreadsOverThePaletteOnceAllAreTaken() {
         #expect(ProjectColor.next(avoiding: []) == .red)
         #expect(ProjectColor.next(avoiding: [.red, .yellow]) == .orange)
-        let allButBlue = ProjectColor.allCases.filter { $0 != .blue }
+        let allButBlue = ProjectColor.presets.filter { $0 != .blue }
         #expect(ProjectColor.next(avoiding: allButBlue) == .blue)
-        #expect(ProjectColor.next(avoiding: ProjectColor.allCases + [.red]) == .orange)
+        #expect(ProjectColor.next(avoiding: ProjectColor.presets + [.red]) == .orange)
     }
 
     @Test func updateChangesOnlyWhatIsGiven() {
@@ -64,6 +64,43 @@ import Testing
         #expect(project.name == "Artemis")
         #expect(project.color == .pink)
         #expect(project.symbol == "moon")
+    }
+
+    @Test func customColorIsStoredAsHexAndReadBack() {
+        let model = makeModel()
+        let project = model.createProject(name: "Apollo", color: .blue)
+
+        model.updateProject(project, color: .custom(red: 46, green: 139, blue: 87))
+        #expect(project.colorRaw == "#2E8B57")
+        #expect(project.color == .custom(red: 46, green: 139, blue: 87))
+    }
+
+    @Test func storedColorValues() {
+        // Presets keep the names stores were written with before custom colours.
+        #expect(ProjectColor(storedValue: "teal") == .teal)
+        #expect(ProjectColor.teal.storedValue == "teal")
+        #expect(ProjectColor(storedValue: "#00ff80") == .custom(red: 0, green: 255, blue: 128))
+        #expect(ProjectColor(storedValue: "#12345") == nil)
+        #expect(ProjectColor(storedValue: "chartreuse") == nil)
+        // Retired presets keep their look as a custom colour.
+        #expect(ProjectColor(storedValue: "indigo") == .custom(red: 88, green: 86, blue: 214))
+
+        let project = Project(name: "Apollo", color: .red)
+        project.colorRaw = "garbage"
+        #expect(project.color == .blue)
+    }
+
+    @Test func customColorsDoNotTakeAPreset() {
+        let custom = ProjectColor.custom(red: 255, green: 0, blue: 0)
+        #expect(ProjectColor.next(avoiding: [custom, custom]) == .red)
+    }
+
+    @Test func paleAndDeepCustomColors() {
+        #expect(ProjectColor.custom(red: 255, green: 255, blue: 200).isPale)
+        #expect(!ProjectColor.custom(red: 20, green: 40, blue: 120).isPale)
+        #expect(ProjectColor.custom(red: 20, green: 20, blue: 20).isDeep)
+        #expect(!ProjectColor.custom(red: 200, green: 90, blue: 40).isDeep)
+        #expect(!ProjectColor.gray.isDeep)
     }
 
     @Test func assignFilesTheMeetingAndClearsTheSuggestion() {
