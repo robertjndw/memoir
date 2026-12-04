@@ -15,9 +15,10 @@ nonisolated enum TranscriptAssembler {
         /// Everything belongs to one side and nobody gets a voice.
         case speaker(Speaker)
         /// Each piece goes to the diarized cluster it overlaps. `user` is the cluster that is the
-        /// user (mixed files only); every other cluster becomes `others` with a voice. `others`
-        /// is `.unknown` wherever nobody could be told apart as the user, such as a mixed file
-        /// without a convincing match or a microphone shared by several people in one room.
+        /// user (mixed files only) and becomes `.me`; every other cluster becomes `others`. Each
+        /// cluster gets a voice. `others` is `.unknown` wherever nobody could be told apart as
+        /// the user, such as a mixed file without a convincing match or a microphone shared by
+        /// several people in one room.
         case turns([SpeakerTurn], user: Int?, others: Speaker)
         /// Each piece keeps the speaker and voice of the existing line it overlaps, so a mixed
         /// file transcribed again without speaker identification does not lose its sides.
@@ -171,20 +172,18 @@ nonisolated enum TranscriptAssembler {
     }
 
     /// How long the user spoke in total, and how much of each cluster's speech falls on that.
+    ///
+    /// Echo cancellation misses some of a call played through speakers, so the microphone
+    /// also transcribes the people on the call. Mic speech the other side's live lines also
+    /// cover is that echo. Counting it would make whoever talks most on the call the user.
     private static func userOverlap(
         of turns: [SpeakerTurn],
         lines: [TranscriptLine],
         words: [UUID: [TimedWord]]
     ) -> (userTotal: TimeInterval, overlap: [Int: TimeInterval], spoken: [Int: TimeInterval]) {
-        let userSpeech: [(start: TimeInterval, end: TimeInterval)] = lines
-            .filter { $0.speaker == .me }
-            .flatMap { line -> [(start: TimeInterval, end: TimeInterval)] in
-                if let lineWords = words[line.id], !lineWords.isEmpty {
-                    return lineWords.map { ($0.start, $0.end) }
-                }
-                return [(line.start, line.end)]
-            }
-            .filter { $0.end > $0.start }
+        let otherSpeech = merged(speech(of: lines.filter { $0.speaker != .me }, words: words))
+        let userSpeech = speech(of: lines.filter { $0.speaker == .me }, words: words)
+            .flatMap { subtracting(otherSpeech, from: $0) }
         let userTotal = userSpeech.reduce(0) { $0 + ($1.end - $1.start) }
 
         var overlap: [Int: TimeInterval] = [:]
@@ -196,6 +195,46 @@ nonisolated enum TranscriptAssembler {
             }
         }
         return (userTotal, overlap, spoken)
+    }
+
+    private typealias Span = (start: TimeInterval, end: TimeInterval)
+
+    /// When the lines were spoken: their words where known, because live lines also span the
+    /// pauses in which someone else may be talking.
+    private static func speech(of lines: [TranscriptLine], words: [UUID: [TimedWord]]) -> [Span] {
+        lines
+            .flatMap { line -> [Span] in
+                if let lineWords = words[line.id], !lineWords.isEmpty {
+                    return lineWords.map { ($0.start, $0.end) }
+                }
+                return [(line.start, line.end)]
+            }
+            .filter { $0.end > $0.start }
+    }
+
+    /// Sorted spans with overlapping ones joined.
+    private static func merged(_ spans: [Span]) -> [Span] {
+        var result: [Span] = []
+        for span in spans.sorted(by: { $0.start < $1.start }) {
+            if let last = result.last, span.start <= last.end {
+                result[result.count - 1].end = max(last.end, span.end)
+            } else {
+                result.append(span)
+            }
+        }
+        return result
+    }
+
+    /// What is left of `span` outside `holes`, which must be sorted and not overlap.
+    private static func subtracting(_ holes: [Span], from span: Span) -> [Span] {
+        var pieces: [Span] = []
+        var start = span.start
+        for hole in holes where hole.end > start && hole.start < span.end {
+            if hole.start > start { pieces.append((start, hole.start)) }
+            start = max(start, hole.end)
+        }
+        if start < span.end { pieces.append((start, span.end)) }
+        return pieces
     }
 
     // MARK: - Meetings in one room
@@ -271,11 +310,11 @@ nonisolated enum TranscriptAssembler {
             return Owner(speaker: speaker)
         case .turns(let turns, let user, let others):
             guard let cluster = cluster(of: start, end, in: turns) else { return Owner(speaker: others) }
-            if cluster == user { return Owner(speaker: .me) }
-            return Owner(speaker: others, cluster: cluster)
+            // The user keeps a voice too, so a wrong match can be undone with "This Isn't Me".
+            return Owner(speaker: cluster == user ? .me : others, cluster: cluster)
         case .lines(let lines, let fallback):
             guard let line = line(of: start, end, in: lines) else { return Owner(speaker: fallback) }
-            return Owner(speaker: line.speaker, voice: line.speaker == .me ? nil : line.voice)
+            return Owner(speaker: line.speaker, voice: line.voice)
         }
     }
 
@@ -295,9 +334,14 @@ nonisolated enum TranscriptAssembler {
     }
 
     private static func line(of start: TimeInterval, _ end: TimeInterval, in lines: [TranscriptLine]) -> TranscriptLine? {
-        let overlapping = lines
+        var overlapping = lines
             .map { ($0, min($0.end, end) - max($0.start, start)) }
             .filter { $0.1 > 0 }
+        // Heard on both sides at once, it is the call echoing into the microphone. The largest
+        // overlap alone breaks ties by start time, and the echo line often starts first.
+        if overlapping.contains(where: { $0.0.speaker != .me }) {
+            overlapping.removeAll { $0.0.speaker == .me }
+        }
         if let best = overlapping.max(by: { $0.1 < $1.1 }) { return best.0 }
         let middle = (start + end) / 2
         // Live lines leave gaps between them, but a word far from any line is not theirs.

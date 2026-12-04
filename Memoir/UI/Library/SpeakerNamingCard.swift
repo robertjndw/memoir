@@ -386,9 +386,9 @@ private struct SpeakerNamingPage: View {
         let recentShown = isTyping ? recent : Array(recent.prefix(4))
         let names = clueName + attendees + usualShown + recentShown
         let typed = isTyping ? SpeakerNameChoice.typedName(draft, among: names) : nil
-        // Only where the recording could not tell who the user is. Gone while typing, when
-        // the lists narrow to matching names.
-        let offersMe = profile.speaker == .unknown && !isTyping && model.canPickUser(in: meeting)
+        // Only while nobody is the user. Gone while typing, when the lists narrow to matching
+        // names.
+        let offersMe = profile.speaker != .me && !isTyping && model.canPickUser(in: meeting)
         let rows = (typed.map { [SpeakerNameRow.typed($0)] } ?? [])
             + names.map(SpeakerNameRow.name)
             + (offersMe ? [.me] : [])
@@ -812,6 +812,34 @@ private struct CardPreview: View {
 #Preview("Named speaker") {
     @Previewable @State var model = AppModel.preview(samples: true)
     CardPreview(title: "Planning Sync", voice: 1)
+        .environment(model)
+        .modelContainer(model.container)
+}
+
+/// The planning sync as a mixed file of the call makes it when Maya, voice 1, was taken for the
+/// user, who became voice 4. With `undone`, after "This Isn't Me" gave voice 1 back.
+@MainActor private func wrongUserOnACall(_ model: AppModel, undone: Bool) -> AppModel {
+    for segment in model.previewMeeting("Planning Sync").segments {
+        if segment.voiceIndex == nil {
+            segment.speakerRaw = Speaker.others.rawValue
+            segment.voiceIndex = 4
+        } else if segment.voiceIndex == 1 {
+            segment.speakerRaw = (undone ? Speaker.others : .me).rawValue
+        }
+    }
+    return model
+}
+
+#Preview("Wrong user on a call") {
+    @Previewable @State var model = wrongUserOnACall(AppModel.preview(samples: true), undone: false)
+    CardPreview(title: "Planning Sync", voice: 1)
+        .environment(model)
+        .modelContainer(model.container)
+}
+
+#Preview("Picking yourself on a call") {
+    @Previewable @State var model = wrongUserOnACall(AppModel.preview(samples: true), undone: true)
+    CardPreview(title: "Planning Sync", voice: 4)
         .environment(model)
         .modelContainer(model.container)
 }

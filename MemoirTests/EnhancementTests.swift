@@ -102,12 +102,31 @@ struct TranscriptAssemblerTests {
         #expect(lines.map(\.voice) == [1])
     }
 
-    @Test func theUserClusterBecomesMeWithoutAVoice() {
+    @Test func theUserClusterBecomesMeAndKeepsItsVoice() {
+        // The voice is what "This Isn't Me" gives back when the match was wrong.
         let turns = [SpeakerTurn(start: 0, end: 2, cluster: 0), SpeakerTurn(start: 2, end: 4, cluster: 1), SpeakerTurn(start: 4, end: 6, cluster: 2)]
         let words = Self.words("a b c", from: 0.1) + Self.words("d e f", from: 2.1) + Self.words("g h i", from: 4.1)
         let lines = Assembler.finish(Assembler.lines(from: words, attribution: .turns(turns, user: 1, others: .others)))
         #expect(lines.map(\.speaker) == [.others, .me, .others])
-        #expect(lines.map(\.voice) == [1, nil, 2])
+        #expect(lines.map(\.voice) == [1, 2, 3])
+    }
+
+    @Test func newWordsKeepTheVoiceOfTheUsersLine() {
+        let mine = TranscriptLine(speaker: .me, start: 0, end: 2, text: "mine", voice: 2)
+        let lines = Assembler.finish(Assembler.lines(from: Self.words("a b", from: 0.1), attribution: .lines([mine], fallback: .unknown)))
+        #expect(lines.map(\.speaker) == [.me])
+        #expect(lines.map(\.voice) == [2])
+    }
+
+    @Test func aWordOnBothSidesGoesToTheOtherSide() {
+        // The echo line starts first, so a tie on overlap used to hand it the presenter's words.
+        let echo = Self.meLine(4.4, 11.8)
+        let presenter = TranscriptLine(speaker: .others, start: 4.7, end: 20.5, text: "presenter", voice: 1)
+        let mine = Self.meLine(21, 24)
+        let words = Self.words("one two three four five six seven", from: 5, step: 0.8) + Self.words("eight nine", from: 21.5)
+        let lines = Assembler.finish(Assembler.lines(from: words, attribution: .lines([echo, presenter, mine], fallback: .unknown)))
+        #expect(lines.map(\.speaker) == [.others, .me])
+        #expect(lines.map(\.voice) == [1, nil])
     }
 
     @Test func mergesSidesInTimeOrder() {
@@ -225,6 +244,57 @@ struct TranscriptAssemblerTests {
         let turns = [SpeakerTurn(start: 0, end: 7, cluster: 0), SpeakerTurn(start: 7, end: 10, cluster: 1)]
         #expect(Assembler.userCluster(in: turns, lines: [line]) == 0)
         #expect(Assembler.userCluster(in: turns, lines: [line], words: words) == 1)
+    }
+
+    @Test func theCallEchoingIntoTheMicrophoneIsNotTheUser() {
+        // A call on speakers: the microphone transcribes the presenter (cluster 0) and the other
+        // remote person (cluster 2) alongside the computer audio. Only the user (cluster 1) is
+        // heard on the microphone alone.
+        let turns = [
+            SpeakerTurn(start: 0, end: 60, cluster: 0),
+            SpeakerTurn(start: 60, end: 70, cluster: 1),
+            SpeakerTurn(start: 70, end: 80, cluster: 2),
+        ]
+        let presenter = TranscriptLine(speaker: .others, start: 0, end: 60, text: "presenter")
+        let remote = TranscriptLine(speaker: .others, start: 70, end: 80, text: "remote")
+        let lines = [
+            presenter, Self.meLine(0.3, 30), Self.meLine(30, 59.5),
+            Self.meLine(60.2, 69.8),
+            remote, Self.meLine(70.4, 79.6),
+        ]
+        #expect(Assembler.userCluster(in: turns, lines: lines) == 1)
+
+        let result = Assembler.finish(Assembler.lines(
+            keeping: [presenter, lines[3], remote], words: [:],
+            attribution: Assembler.mixed(turns: turns, lines: lines)))
+        #expect(result.map(\.speaker) == [.others, .me, .others])
+        #expect(result.map(\.voice) == [1, 2, 3])
+    }
+
+    @Test func echoOnlyMeansNoUser() {
+        // Everything on the microphone is the call echoing, so nobody can be called the user.
+        let turns = [SpeakerTurn(start: 0, end: 30, cluster: 0), SpeakerTurn(start: 30, end: 60, cluster: 1)]
+        let lines = [
+            TranscriptLine(speaker: .others, start: 0, end: 60, text: "call"),
+            Self.meLine(0.5, 29.5), Self.meLine(30.5, 59.5),
+        ]
+        #expect(Assembler.userCluster(in: turns, lines: lines) == nil)
+    }
+
+    @Test func echoIsLeftOutWordByWord() {
+        // The other side's words leave a gap the user filled; the line spans alone would hide it.
+        let theirs = TranscriptLine(speaker: .others, start: 0, end: 20, text: "theirs")
+        let mine = Self.meLine(0, 20)
+        let words = [
+            theirs.id: [TimedWord(text: "a", start: 0, end: 8), TimedWord(text: "b", start: 12, end: 20)],
+            mine.id: [TimedWord(text: "echo", start: 1, end: 7), TimedWord(text: "me", start: 8.5, end: 11.5)],
+        ]
+        let turns = [
+            SpeakerTurn(start: 0, end: 8, cluster: 0), SpeakerTurn(start: 8, end: 12, cluster: 1),
+            SpeakerTurn(start: 12, end: 20, cluster: 0),
+        ]
+        #expect(Assembler.userCluster(in: turns, lines: [theirs, mine], words: words) == 1)
+        #expect(Assembler.userCluster(in: turns, lines: [theirs, mine]) == nil)
     }
 
     // MARK: Meetings in one room
@@ -569,7 +639,7 @@ struct EnhancementEndToEndTests {
 
         let mine = lines.filter { $0.speaker == .me }
         #expect(!mine.isEmpty)
-        #expect(mine.allSatisfy { $0.voice == nil })
+        #expect(mine.first?.voice != nil && mine.allSatisfy { $0.voice == mine.first?.voice })
         #expect(mine.map(\.text).joined(separator: " ").lowercased().contains("release"))
         #expect(lines.filter { $0.speaker == .others }.allSatisfy { $0.voice != nil })
         #expect(Set(lines.compactMap(\.voice)).count >= 2)

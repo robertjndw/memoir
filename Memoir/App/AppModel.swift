@@ -863,8 +863,9 @@ final class AppModel {
         return regulars.isEmpty ? nil : (project, regulars)
     }
 
-    /// Whether a numbered voice can be picked as the user. Only when the recording could not
-    /// tell who that is, as in a meeting around one microphone.
+    /// Whether a numbered voice can be picked as the user. Only when nobody is the user yet:
+    /// the recording could not tell, as in a meeting around one microphone, or the user took
+    /// back a wrong match with "This Isn't Me".
     func canPickUser(in meeting: Meeting) -> Bool {
         !meeting.segments.contains { $0.speaker == .me }
     }
@@ -872,9 +873,10 @@ final class AppModel {
     /// Makes a numbered voice the user, or gives it its number back. The lines keep their voice
     /// either way, which is what lets the choice be undone.
     func setUser(_ isUser: Bool, voice: Int, in meeting: Meeting) {
-        let from: Speaker = isUser ? .unknown : .me
-        let to: Speaker = isUser ? .me : .unknown
-        let segments = meeting.segments.filter { $0.voiceIndex == voice && $0.speaker == from }
+        // On a call the other voices are `.others`, and a voice that is not the user joins them.
+        let others: Speaker = meeting.segments.contains { $0.speaker == .others } ? .others : .unknown
+        let to: Speaker = isUser ? .me : others
+        let segments = meeting.segments.filter { $0.voiceIndex == voice && ($0.speaker == .me) != isUser }
         guard !segments.isEmpty, !isUser || canPickUser(in: meeting) else { return }
         for segment in segments {
             segment.speakerRaw = to.rawValue
