@@ -109,6 +109,8 @@ nonisolated enum RecordingIssue: Sendable, Hashable {
     case liveTranscriptIncomplete
     /// The analyzer of one side failed. Its live transcript ends here.
     case transcriptionStopped(Speaker)
+    /// The microphone went silent at the device level and rebuilding the input did not help.
+    case microphoneStalled
 
     var message: String {
         switch self {
@@ -120,6 +122,8 @@ nonisolated enum RecordingIssue: Sendable, Hashable {
             "The speech model is not available, so this meeting has no live transcript. You can transcribe the recording in the Library afterwards."
         case .liveTranscriptIncomplete:
             "The speech model took a while to download, so the live transcript is missing the start of the meeting."
+        case .microphoneStalled:
+            "The microphone stopped delivering audio, so your side of the meeting is not being recorded. Memoir keeps trying. Check your input device."
         case .transcriptionStopped(.me):
             "Live transcription of your microphone stopped. The audio is still being recorded."
         case .transcriptionStopped:
@@ -655,6 +659,11 @@ nonisolated enum MeetingHintStyle: Sendable, Equatable {
     case notification
     /// A tip that points at Memoir's menu bar icon.
     case menuBarTip
+}
+
+/// Reaches the user about a recording problem while the menu bar popover is closed.
+protocol RecordingAlertPresenting: AnyObject {
+    func show(_ message: String)
 }
 
 protocol MeetingHintPresenting: AnyObject {

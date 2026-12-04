@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import SwiftData
+import Synchronization
 import Testing
 @testable import Memoir
 
@@ -27,11 +28,16 @@ private nonisolated final class FakeRecorder: AudioRecording {
     let stopGate: TestGate?
     /// Leaves a part behind and reports no file, the way the recorder does when the mixdown throws.
     let failMixdown: Bool
+    let issues: AsyncStream<RecordingIssue>
 
-    init(folder: URL, stopGate: TestGate? = nil, failMixdown: Bool = false) {
+    init(
+        folder: URL, stopGate: TestGate? = nil, failMixdown: Bool = false,
+        issues: AsyncStream<RecordingIssue> = AsyncStream { $0.finish() }
+    ) {
         self.folder = folder
         self.stopGate = stopGate
         self.failMixdown = failMixdown
+        self.issues = issues
     }
 
     func start() async throws -> CaptureStreams {
@@ -40,7 +46,8 @@ private nonisolated final class FakeRecorder: AudioRecording {
             microphone: finished(CapturedAudio.self),
             system: finished(CapturedAudio.self),
             levels: finished(AudioLevels.self),
-            unavailable: []
+            unavailable: [],
+            issues: issues
         )
     }
 
@@ -54,6 +61,11 @@ private nonisolated final class FakeRecorder: AudioRecording {
         }
         return RecordingOutput(audioURL: folder.appending(path: "audio.m4a"), duration: 3)
     }
+}
+
+private final class RecordingAlerts: RecordingAlertPresenting {
+    private(set) var messages: [String] = []
+    func show(_ message: String) { messages.append(message) }
 }
 
 /// Delivers one final line when finished, like a recognizer flushing its last result.
@@ -87,6 +99,45 @@ private actor FakeTranscriber: Transcribing {
     }
 }
 
+/// A language model that can come and go, and can hold a summary at a point of the test's choosing.
+private nonisolated final class SwitchableIntelligence: Intelligence {
+    private let current: Mutex<IntelligenceAvailability>
+    private let summaryGate: TestGate?
+    private let count = Mutex(0)
+
+    init(_ availability: IntelligenceAvailability, summaryGate: TestGate? = nil) {
+        current = Mutex(availability)
+        self.summaryGate = summaryGate
+    }
+
+    var availability: IntelligenceAvailability {
+        get { current.withLock { $0 } }
+        set { current.withLock { $0 = newValue } }
+    }
+
+    var summaries: Int { count.withLock { $0 } }
+
+    func prewarm() {}
+
+    func summarize(_ request: SummaryRequest) -> AsyncThrowingStream<SummaryProgress, Error> {
+        count.withLock { $0 += 1 }
+        let gate = summaryGate
+        return AsyncThrowingStream { continuation in
+            Task {
+                await gate?.wait()
+                continuation.yield(.finished(MeetingSummary(title: "Wrap-up", overview: "Done.")))
+                continuation.finish()
+            }
+        }
+    }
+
+    func makeChatSession(scope: ChatScope, corpus: any TranscriptCorpus, history: [ChatTurn]) async -> any ChatSessioning {
+        await Services.inert.intelligence.makeChatSession(scope: scope, corpus: corpus, history: history)
+    }
+
+    func chooseProject(_ request: ProjectChoiceRequest) async throws -> UUID? { nil }
+}
+
 // MARK: - Recording lifecycle
 
 @MainActor
@@ -94,14 +145,19 @@ private actor FakeTranscriber: Transcribing {
     private func makeModel(
         stopGate: TestGate? = nil,
         failMixdown: Bool = false,
+        issues: AsyncStream<RecordingIssue> = AsyncStream { $0.finish() },
+        alerts: RecordingAlerts? = nil,
+        intelligence: (any Intelligence)? = nil,
         transcriber: @escaping @Sendable () -> any Transcribing = { FakeTranscriber() }
     ) -> AppModel {
         let suite = "MemoirTests.lifecycle"
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         var services = Services.inert
-        services.makeRecorder = { folder, _ in FakeRecorder(folder: folder, stopGate: stopGate, failMixdown: failMixdown) }
+        services.makeRecorder = { folder, _ in FakeRecorder(folder: folder, stopGate: stopGate, failMixdown: failMixdown, issues: issues) }
+        if let alerts { services.alerts = alerts }
         services.makeTranscriber = transcriber
+        if let intelligence { services.intelligence = intelligence }
         return AppModel(settings: AppSettings(defaults: defaults), container: .memoir(inMemory: true), services: services)
     }
 
@@ -212,6 +268,43 @@ private actor FakeTranscriber: Transcribing {
         #expect(model.meeting(with: id)?.hasAudio == false)
     }
 
+    @Test func failedMixdownPostsAnAlert() async throws {
+        let alerts = RecordingAlerts()
+        let model = makeModel(failMixdown: true, alerts: alerts)
+        await model.startRecording()
+        let id = try #require(model.recordingMeetingID)
+        defer { cleanUp(id) }
+
+        _ = await model.finishRecording()
+        #expect(alerts.messages == [model.errorMessage])
+    }
+
+    @Test func recorderIssuePostsAnAlert() async throws {
+        let (issues, continuation) = AsyncStream.makeStream(of: RecordingIssue.self)
+        let alerts = RecordingAlerts()
+        let model = makeModel(issues: issues, alerts: alerts)
+        await model.startRecording()
+        let id = try #require(model.recordingMeetingID)
+        defer { cleanUp(id) }
+
+        continuation.yield(.microphoneStalled)
+        try await waitUntil { !alerts.messages.isEmpty }
+        #expect(alerts.messages == [RecordingIssue.microphoneStalled.message])
+        #expect(model.errorMessage == RecordingIssue.microphoneStalled.message)
+        continuation.finish()
+    }
+
+    @Test func failedStartPostsAnAlert() async {
+        let alerts = RecordingAlerts()
+        var services = Services.inert
+        services.alerts = alerts
+        let model = AppModel(settings: makeModel().settings, container: .memoir(inMemory: true), services: services)
+        await model.startRecording()
+        #expect(model.recordingState == .idle)
+        #expect(alerts.messages == [model.errorMessage])
+        #expect(alerts.messages.count == 1)
+    }
+
     @Test func nothingToFinishWhenTheStartFails() async {
         // The inert recorder refuses to start, like one without any audio source.
         let model = AppModel(settings: makeModel().settings, container: .memoir(inMemory: true), services: .inert)
@@ -234,11 +327,177 @@ private actor FakeTranscriber: Transcribing {
             buffer: AudioFixtures.sine(frequency: 440, sampleRate: 48_000, channels: 1, seconds: 1)
         )
 
+        let root = try AudioFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        model.cleanupDirectory = root
         await model.recoverAudio()
         #expect(meeting.hasAudio)
         #expect(abs(meeting.duration - 1.5) < 0.01)
         #expect(FileManager.default.fileExists(atPath: RecordingFiles.audioURL(for: meeting.id).path))
         #expect(!RecordingRecovery.hasParts(in: folder))
+    }
+
+    // MARK: Work after the recording
+
+    @Test func workAfterTheStopIsMarkedUntilItIsDone() async throws {
+        let summaryGate = TestGate()
+        let model = makeModel(intelligence: SwitchableIntelligence(.available, summaryGate: summaryGate))
+        await model.startRecording()
+        let id = try #require(model.recordingMeetingID)
+        defer { cleanUp(id) }
+        let meeting = try #require(model.meeting(with: id))
+
+        await model.stopRecording()
+        try await waitUntil { model.summaryActivity[id]?.isRunning == true }
+        #expect(meeting.needsPostProcessing == true)
+        #expect(!meeting.hasChanges)
+
+        summaryGate.open()
+        try await waitUntil { !model.postProcessing.contains(id) }
+        #expect(meeting.summary?.title == "Wrap-up")
+        #expect(meeting.needsPostProcessing == nil)
+        #expect(!meeting.hasChanges)
+    }
+
+    @Test func aSummaryWithoutItsModelIsWrittenOnceTheModelIsThere() async throws {
+        let intelligence = SwitchableIntelligence(.modelNotReady)
+        let model = makeModel(intelligence: intelligence)
+        await model.startRecording()
+        let id = try #require(model.recordingMeetingID)
+        defer { cleanUp(id) }
+        let meeting = try #require(model.meeting(with: id))
+
+        await model.stopRecording()
+        try await waitUntil { !model.postProcessing.contains(id) }
+        #expect(meeting.summary == nil)
+        #expect(meeting.needsPostProcessing == true)
+
+        // What the launch does. The model is still missing, so nothing changes.
+        await model.resumePostProcessing()
+        #expect(meeting.needsPostProcessing == true)
+        #expect(intelligence.summaries == 0)
+
+        // The periodic refresh notices the model and resumes on its own.
+        intelligence.availability = .available
+        model.refresh()
+        try await waitUntil { meeting.needsPostProcessing == nil }
+        #expect(meeting.summary?.title == "Wrap-up")
+        #expect(intelligence.summaries == 1)
+    }
+
+    @Test func aModelTheUserTurnedOffIsNotWaitedFor() async throws {
+        let model = makeModel(intelligence: SwitchableIntelligence(.turnedOff))
+        await model.startRecording()
+        let id = try #require(model.recordingMeetingID)
+        defer { cleanUp(id) }
+        let meeting = try #require(model.meeting(with: id))
+
+        await model.stopRecording()
+        try await waitUntil { !model.postProcessing.contains(id) }
+        #expect(meeting.summary == nil)
+        #expect(meeting.needsPostProcessing == nil)
+    }
+
+    @Test func anInterruptedRecordingIsSummarizedAfterTheLaunch() async throws {
+        let intelligence = SwitchableIntelligence(.available)
+        let model = makeModel(intelligence: intelligence)
+        let meeting = Meeting(title: "Crashed")
+        model.context.insert(meeting)
+        let segment = TranscriptSegment(line: TranscriptLine(speaker: .me, start: 0, end: 2, text: "Before the crash."))
+        model.context.insert(segment)
+        segment.meeting = meeting
+        try model.context.save()
+        defer { cleanUp(meeting.id) }
+
+        model.closeInterruptedRecordings()
+        #expect(meeting.status == .ready)
+        #expect(meeting.needsPostProcessing == true)
+
+        await model.resumePostProcessing()
+        #expect(meeting.summary?.title == "Wrap-up")
+        #expect(meeting.needsPostProcessing == nil)
+    }
+
+    @Test func aMeetingCanBeDeletedWhileItsWorkResumes() async throws {
+        let summaryGate = TestGate()
+        let model = makeModel(intelligence: SwitchableIntelligence(.available, summaryGate: summaryGate))
+        let meeting = Meeting(title: "Gone")
+        meeting.status = .ready
+        meeting.needsPostProcessing = true
+        model.context.insert(meeting)
+        let segment = TranscriptSegment(line: TranscriptLine(speaker: .me, start: 0, end: 2, text: "Soon deleted."))
+        model.context.insert(segment)
+        segment.meeting = meeting
+        try model.context.save()
+        let id = meeting.id
+        defer { cleanUp(id) }
+
+        let resume = Task { await model.resumePostProcessing() }
+        try await waitUntil { model.summaryActivity[id]?.isRunning == true }
+        model.delete(meeting)
+        summaryGate.open()
+        await resume.value
+        #expect(model.meeting(with: id) == nil)
+        #expect(!model.postProcessing.contains(id))
+    }
+
+    // MARK: Stalled transcriber
+
+    @Test func aStalledTranscriberCannotHoldUpTheStop() async throws {
+        let finishGate = TestGate()
+        let model = makeModel(transcriber: { FakeTranscriber(finishGate: finishGate) })
+        model.transcriptDrainLimit = .milliseconds(100)
+        await model.startRecording()
+        let first = try #require(model.recordingMeetingID)
+        defer { cleanUp(first) }
+
+        await model.stopRecording()
+        #expect(model.recordingState == .idle)
+        #expect(model.errorMessage != nil)
+        let meeting = try #require(model.meeting(with: first))
+        #expect(meeting.status == .ready)
+        #expect(meeting.hasAudio)
+
+        await model.startRecording()
+        let second = try #require(model.recordingMeetingID)
+        defer { cleanUp(second) }
+        #expect(second != first)
+
+        // The first transcriber finally delivers. Its line must reach neither recording.
+        finishGate.open()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(meeting.segments.isEmpty)
+        #expect(model.liveLines.isEmpty)
+
+        await model.stopRecording()
+        #expect(model.recordingState == .idle)
+        #expect(model.meeting(with: second)?.sortedLines.map(\.text) == ["Last words"])
+    }
+
+    @Test func aStalledTranscriberStartCannotHoldUpTheStop() async throws {
+        let startGate = TestGate()
+        let model = makeModel(transcriber: { FakeTranscriber(startGate: startGate) })
+        model.transcriptDrainLimit = .milliseconds(100)
+        let start = Task { await model.startRecording() }
+        try await waitUntil { model.isRecording }
+        let first = try #require(model.recordingMeetingID)
+        defer { cleanUp(first) }
+
+        await model.stopRecording()
+        #expect(model.recordingState == .idle)
+        #expect(model.errorMessage != nil)
+
+        // The start returns late, during the next recording, and must leave it alone.
+        let next = Task { await model.startRecording() }
+        try await waitUntil { model.isRecording }
+        let second = try #require(model.recordingMeetingID)
+        defer { cleanUp(second) }
+        startGate.open()
+        await start.value
+        await next.value
+        await model.stopRecording()
+        #expect(model.meeting(with: second)?.sortedLines.map(\.text) == ["Last words"])
+        #expect(model.meeting(with: first)?.segments.isEmpty == true)
     }
 }
 
@@ -325,6 +584,29 @@ private actor FakeTranscriber: Transcribing {
         #expect(abs(duration - 2) < 0.05)
         #expect(!RecordingRecovery.hasParts(in: folder))
         #expect(try FileManager.default.attributesOfItem(atPath: audio.path)[.modificationDate] as? Date == modified)
+    }
+
+    @Test func leftoverPartsBecomeTracksOnlyNextToACompleteMix() async throws {
+        let folder = try AudioFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let part = try AudioFixtures.part(
+            in: folder, name: "part-system-1-500ms", offset: 0.5,
+            buffer: AudioFixtures.sine(frequency: 440, sampleRate: 48_000, channels: 2, seconds: 1)
+        )
+        FileManager.default.createFile(atPath: folder.appending(path: "track-microphone.caf").path, contents: Data([0]))
+
+        // Without the mix the parts are the recording itself.
+        #expect(await RecordingRecovery.takeLeftoverTracks(in: folder, render: true).isEmpty)
+        #expect(RecordingRecovery.hasParts(in: folder))
+
+        _ = try AudioMixdown.mix([part], to: folder.appending(path: "audio.m4a"))
+        let tracks = await RecordingRecovery.takeLeftoverTracks(in: folder, render: true)
+        #expect(Set(tracks.keys) == [.system])
+        let track = try #require(tracks[.system])
+        #expect(track.lastPathComponent == "track-system.caf")
+        #expect(try AudioFixtures.rms(of: track, from: 0.7, to: 1.3) > 0.2)
+        #expect(!RecordingRecovery.hasParts(in: folder))
+        #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "track-microphone.caf").path))
     }
 
     @Test func unreadablePartsAreKept() throws {

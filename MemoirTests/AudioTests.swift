@@ -143,6 +143,51 @@ nonisolated enum AudioFixtures {
     }
 }
 
+// MARK: - Microphone watchdog
+
+@Suite struct MicrophoneStallPolicyTests {
+    private func decide(age: TimeInterval, stalledFor: TimeInterval = 0, pending: Bool = false) -> MicrophoneStallAction {
+        MicrophoneStallPolicy.decide(
+            bufferAge: age,
+            stalledFor: stalledFor,
+            restartPending: pending,
+            staleAfter: 3,
+            reportAfter: 10
+        )
+    }
+
+    @Test func freshBuffersDoNothing() {
+        #expect(decide(age: 0.1) == .none)
+        #expect(decide(age: 3) == .none)
+    }
+
+    @Test func staleBuffersRestart() {
+        #expect(decide(age: 3.5) == .restart)
+        #expect(decide(age: 3.5, stalledFor: 9.9) == .restart)
+    }
+
+    @Test func longStallsAreReported() {
+        #expect(decide(age: 13, stalledFor: 10) == .report)
+        #expect(decide(age: 20, stalledFor: 17) == .report)
+    }
+
+    @Test func pendingRestartIsLeftAlone() {
+        #expect(decide(age: 30, stalledFor: 27, pending: true) == .none)
+    }
+
+    @Test func deadInputIsRebuiltLessAndLessOften() {
+        #expect(MicrophoneStallPolicy.staleAfter(restarts: 0) == 3)
+        #expect(MicrophoneStallPolicy.staleAfter(restarts: 1) == 6)
+        #expect(MicrophoneStallPolicy.staleAfter(restarts: 2) == 12)
+        #expect(MicrophoneStallPolicy.staleAfter(restarts: 40) == 30)
+    }
+
+    @Test func freshEngineGetsFullGraceEvenWhenStallIsOld() {
+        // After a rebuild the buffer age starts over, so an old stall alone is not judged.
+        #expect(decide(age: 1, stalledFor: 12) == .none)
+    }
+}
+
 // MARK: - Buffers
 
 @Suite struct AudioBufferTests {

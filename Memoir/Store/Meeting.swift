@@ -43,6 +43,10 @@ final class Meeting {
     var suggestionReasonRaw: String?
     /// JSON, see `declinedProjectIDs`.
     var declinedProjectIDsData: Data?
+    /// True from the stop until the work after the recording (optional models, summary,
+    /// project suggestion) is done, so a quit or crash in between resumes it at the next
+    /// launch. Nil rather than false once done.
+    var needsPostProcessing: Bool?
 
     @Relationship(deleteRule: .cascade, inverse: \TranscriptSegment.meeting)
     var segments: [TranscriptSegment] = []
