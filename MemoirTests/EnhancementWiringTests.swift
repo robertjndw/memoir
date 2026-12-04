@@ -305,6 +305,27 @@ private nonisolated final class RecordingEnhancer: TranscriptEnhancing {
         #expect(meeting.sortedLines.map(\.label) == ["Speaker 1", "Dana"])
     }
 
+    @Test func aWrongUserOnACallCanBeTakenBackAndPicked() async throws {
+        let harness = makeHarness(installed: [.speakerIdentification]) { $0.identifySpeakers = true }
+        let model = harness.model
+        let meeting = try await record(with: model)
+        defer { cleanUp(meeting) }
+        try await waitUntil { meeting.sortedLines.count == 2 && model.enhancing[meeting.id] == nil }
+        // What a mixed file of a call produces when the wrong voice was matched to the user.
+        for segment in meeting.segments where segment.voiceIndex == 1 {
+            segment.speakerRaw = Speaker.me.rawValue
+        }
+        #expect(!model.canPickUser(in: meeting))
+
+        model.setUser(false, voice: 1, in: meeting)
+        #expect(meeting.sortedLines.map(\.speaker) == [.others, .others])
+        #expect(meeting.sortedLines.map(\.label) == ["Speaker 1", "Speaker 2"])
+        #expect(model.canPickUser(in: meeting))
+
+        model.setUser(true, voice: 2, in: meeting)
+        #expect(meeting.sortedLines.map(\.label) == ["Speaker 1", "You"])
+    }
+
     @Test func identifyingAgainUsesTheMixAndForgetsTheOldNames() async throws {
         let harness = makeHarness(installed: [.speakerIdentification]) { $0.identifySpeakers = true }
         let (model, enhancer) = (harness.model, harness.enhancer)

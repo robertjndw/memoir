@@ -386,9 +386,9 @@ private struct SpeakerNamingPage: View {
         let recentShown = isTyping ? recent : Array(recent.prefix(4))
         let names = clueName + attendees + usualShown + recentShown
         let typed = isTyping ? SpeakerNameChoice.typedName(draft, among: names) : nil
-        // Only where the recording could not tell who the user is. Gone while typing, when
-        // the lists narrow to matching names.
-        let offersMe = profile.speaker == .unknown && !isTyping && model.canPickUser(in: meeting)
+        // Only while nobody is the user. Gone while typing, when the lists narrow to matching
+        // names.
+        let offersMe = profile.speaker != .me && !isTyping && model.canPickUser(in: meeting)
         let rows = (typed.map { [SpeakerNameRow.typed($0)] } ?? [])
             + names.map(SpeakerNameRow.name)
             + (offersMe ? [.me] : [])

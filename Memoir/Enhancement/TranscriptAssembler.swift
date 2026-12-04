@@ -15,9 +15,10 @@ nonisolated enum TranscriptAssembler {
         /// Everything belongs to one side and nobody gets a voice.
         case speaker(Speaker)
         /// Each piece goes to the diarized cluster it overlaps. `user` is the cluster that is the
-        /// user (mixed files only); every other cluster becomes `others` with a voice. `others`
-        /// is `.unknown` wherever nobody could be told apart as the user, such as a mixed file
-        /// without a convincing match or a microphone shared by several people in one room.
+        /// user (mixed files only) and becomes `.me`; every other cluster becomes `others`. Each
+        /// cluster gets a voice. `others` is `.unknown` wherever nobody could be told apart as
+        /// the user, such as a mixed file without a convincing match or a microphone shared by
+        /// several people in one room.
         case turns([SpeakerTurn], user: Int?, others: Speaker)
         /// Each piece keeps the speaker and voice of the existing line it overlaps, so a mixed
         /// file transcribed again without speaker identification does not lose its sides.
@@ -309,11 +310,11 @@ nonisolated enum TranscriptAssembler {
             return Owner(speaker: speaker)
         case .turns(let turns, let user, let others):
             guard let cluster = cluster(of: start, end, in: turns) else { return Owner(speaker: others) }
-            if cluster == user { return Owner(speaker: .me) }
-            return Owner(speaker: others, cluster: cluster)
+            // The user keeps a voice too, so a wrong match can be undone with "This Isn't Me".
+            return Owner(speaker: cluster == user ? .me : others, cluster: cluster)
         case .lines(let lines, let fallback):
             guard let line = line(of: start, end, in: lines) else { return Owner(speaker: fallback) }
-            return Owner(speaker: line.speaker, voice: line.speaker == .me ? nil : line.voice)
+            return Owner(speaker: line.speaker, voice: line.voice)
         }
     }
 
@@ -333,9 +334,14 @@ nonisolated enum TranscriptAssembler {
     }
 
     private static func line(of start: TimeInterval, _ end: TimeInterval, in lines: [TranscriptLine]) -> TranscriptLine? {
-        let overlapping = lines
+        var overlapping = lines
             .map { ($0, min($0.end, end) - max($0.start, start)) }
             .filter { $0.1 > 0 }
+        // Heard on both sides at once, it is the call echoing into the microphone. Left to the
+        // larger overlap, a tie went to whichever line started first, often the echo.
+        if overlapping.contains(where: { $0.0.speaker != .me }) {
+            overlapping.removeAll { $0.0.speaker == .me }
+        }
         if let best = overlapping.max(by: { $0.1 < $1.1 }) { return best.0 }
         let middle = (start + end) / 2
         // Live lines leave gaps between them, but a word far from any line is not theirs.
