@@ -815,4 +815,32 @@ private struct CardPreview: View {
         .environment(model)
         .modelContainer(model.container)
 }
+
+/// The planning sync as a mixed file of the call makes it when Maya, voice 1, was taken for the
+/// user, who became voice 4. With `undone`, after "This Isn't Me" gave voice 1 back.
+@MainActor private func wrongUserOnACall(_ model: AppModel, undone: Bool) -> AppModel {
+    for segment in model.previewMeeting("Planning Sync").segments {
+        if segment.voiceIndex == nil {
+            segment.speakerRaw = Speaker.others.rawValue
+            segment.voiceIndex = 4
+        } else if segment.voiceIndex == 1 {
+            segment.speakerRaw = (undone ? Speaker.others : .me).rawValue
+        }
+    }
+    return model
+}
+
+#Preview("Wrong user on a call") {
+    @Previewable @State var model = wrongUserOnACall(AppModel.preview(samples: true), undone: false)
+    CardPreview(title: "Planning Sync", voice: 1)
+        .environment(model)
+        .modelContainer(model.container)
+}
+
+#Preview("Picking yourself on a call") {
+    @Previewable @State var model = wrongUserOnACall(AppModel.preview(samples: true), undone: true)
+    CardPreview(title: "Planning Sync", voice: 4)
+        .environment(model)
+        .modelContainer(model.container)
+}
 #endif

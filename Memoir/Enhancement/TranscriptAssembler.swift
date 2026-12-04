@@ -337,8 +337,8 @@ nonisolated enum TranscriptAssembler {
         var overlapping = lines
             .map { ($0, min($0.end, end) - max($0.start, start)) }
             .filter { $0.1 > 0 }
-        // Heard on both sides at once, it is the call echoing into the microphone. Left to the
-        // larger overlap, a tie went to whichever line started first, often the echo.
+        // Heard on both sides at once, it is the call echoing into the microphone. The largest
+        // overlap alone breaks ties by start time, and the echo line often starts first.
         if overlapping.contains(where: { $0.0.speaker != .me }) {
             overlapping.removeAll { $0.0.speaker == .me }
         }
