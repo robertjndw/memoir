@@ -171,20 +171,18 @@ nonisolated enum TranscriptAssembler {
     }
 
     /// How long the user spoke in total, and how much of each cluster's speech falls on that.
+    ///
+    /// Echo cancellation misses some of a call played through speakers, so the microphone
+    /// also transcribes the people on the call. Mic speech the other side's live lines also
+    /// cover is that echo. Counting it would make whoever talks most on the call the user.
     private static func userOverlap(
         of turns: [SpeakerTurn],
         lines: [TranscriptLine],
         words: [UUID: [TimedWord]]
     ) -> (userTotal: TimeInterval, overlap: [Int: TimeInterval], spoken: [Int: TimeInterval]) {
-        let userSpeech: [(start: TimeInterval, end: TimeInterval)] = lines
-            .filter { $0.speaker == .me }
-            .flatMap { line -> [(start: TimeInterval, end: TimeInterval)] in
-                if let lineWords = words[line.id], !lineWords.isEmpty {
-                    return lineWords.map { ($0.start, $0.end) }
-                }
-                return [(line.start, line.end)]
-            }
-            .filter { $0.end > $0.start }
+        let otherSpeech = merged(speech(of: lines.filter { $0.speaker != .me }, words: words))
+        let userSpeech = speech(of: lines.filter { $0.speaker == .me }, words: words)
+            .flatMap { subtracting(otherSpeech, from: $0) }
         let userTotal = userSpeech.reduce(0) { $0 + ($1.end - $1.start) }
 
         var overlap: [Int: TimeInterval] = [:]
@@ -196,6 +194,46 @@ nonisolated enum TranscriptAssembler {
             }
         }
         return (userTotal, overlap, spoken)
+    }
+
+    private typealias Span = (start: TimeInterval, end: TimeInterval)
+
+    /// When the lines were spoken: their words where known, because live lines also span the
+    /// pauses in which someone else may be talking.
+    private static func speech(of lines: [TranscriptLine], words: [UUID: [TimedWord]]) -> [Span] {
+        lines
+            .flatMap { line -> [Span] in
+                if let lineWords = words[line.id], !lineWords.isEmpty {
+                    return lineWords.map { ($0.start, $0.end) }
+                }
+                return [(line.start, line.end)]
+            }
+            .filter { $0.end > $0.start }
+    }
+
+    /// Sorted spans with overlapping ones joined.
+    private static func merged(_ spans: [Span]) -> [Span] {
+        var result: [Span] = []
+        for span in spans.sorted(by: { $0.start < $1.start }) {
+            if let last = result.last, span.start <= last.end {
+                result[result.count - 1].end = max(last.end, span.end)
+            } else {
+                result.append(span)
+            }
+        }
+        return result
+    }
+
+    /// What is left of `span` outside `holes`, which must be sorted and not overlap.
+    private static func subtracting(_ holes: [Span], from span: Span) -> [Span] {
+        var pieces: [Span] = []
+        var start = span.start
+        for hole in holes where hole.end > start && hole.start < span.end {
+            if hole.start > start { pieces.append((start, hole.start)) }
+            start = max(start, hole.end)
+        }
+        if start < span.end { pieces.append((start, span.end)) }
+        return pieces
     }
 
     // MARK: - Meetings in one room

@@ -227,6 +227,57 @@ struct TranscriptAssemblerTests {
         #expect(Assembler.userCluster(in: turns, lines: [line], words: words) == 1)
     }
 
+    @Test func theCallEchoingIntoTheMicrophoneIsNotTheUser() {
+        // A call on speakers: the microphone transcribes the presenter (cluster 0) and the other
+        // remote person (cluster 2) alongside the computer audio. Only the user (cluster 1) is
+        // heard on the microphone alone.
+        let turns = [
+            SpeakerTurn(start: 0, end: 60, cluster: 0),
+            SpeakerTurn(start: 60, end: 70, cluster: 1),
+            SpeakerTurn(start: 70, end: 80, cluster: 2),
+        ]
+        let presenter = TranscriptLine(speaker: .others, start: 0, end: 60, text: "presenter")
+        let remote = TranscriptLine(speaker: .others, start: 70, end: 80, text: "remote")
+        let lines = [
+            presenter, Self.meLine(0.3, 30), Self.meLine(30, 59.5),
+            Self.meLine(60.2, 69.8),
+            remote, Self.meLine(70.4, 79.6),
+        ]
+        #expect(Assembler.userCluster(in: turns, lines: lines) == 1)
+
+        let result = Assembler.finish(Assembler.lines(
+            keeping: [presenter, lines[3], remote], words: [:],
+            attribution: Assembler.mixed(turns: turns, lines: lines)))
+        #expect(result.map(\.speaker) == [.others, .me, .others])
+        #expect(result.map(\.voice) == [1, nil, 2])
+    }
+
+    @Test func echoOnlyMeansNoUser() {
+        // Everything on the microphone is the call echoing, so nobody can be called the user.
+        let turns = [SpeakerTurn(start: 0, end: 30, cluster: 0), SpeakerTurn(start: 30, end: 60, cluster: 1)]
+        let lines = [
+            TranscriptLine(speaker: .others, start: 0, end: 60, text: "call"),
+            Self.meLine(0.5, 29.5), Self.meLine(30.5, 59.5),
+        ]
+        #expect(Assembler.userCluster(in: turns, lines: lines) == nil)
+    }
+
+    @Test func echoIsLeftOutWordByWord() {
+        // The other side's words leave a gap the user filled; the line spans alone would hide it.
+        let theirs = TranscriptLine(speaker: .others, start: 0, end: 20, text: "theirs")
+        let mine = Self.meLine(0, 20)
+        let words = [
+            theirs.id: [TimedWord(text: "a", start: 0, end: 8), TimedWord(text: "b", start: 12, end: 20)],
+            mine.id: [TimedWord(text: "echo", start: 1, end: 7), TimedWord(text: "me", start: 8.5, end: 11.5)],
+        ]
+        let turns = [
+            SpeakerTurn(start: 0, end: 8, cluster: 0), SpeakerTurn(start: 8, end: 12, cluster: 1),
+            SpeakerTurn(start: 12, end: 20, cluster: 0),
+        ]
+        #expect(Assembler.userCluster(in: turns, lines: [theirs, mine], words: words) == 1)
+        #expect(Assembler.userCluster(in: turns, lines: [theirs, mine]) == nil)
+    }
+
     // MARK: Meetings in one room
 
     static let twoInTheRoom = [
