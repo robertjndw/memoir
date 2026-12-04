@@ -95,6 +95,10 @@ nonisolated final class SourcePipeline: @unchecked Sendable {
         continuation.yield(CapturedAudio(buffer: buffer, time: time))
     }
 
+    func report(_ issue: RecordingIssue) {
+        issues?.report(issue)
+    }
+
     /// Closes the part file and ends the stream. Returns everything written, in order.
     func finish() -> [PartSegment] {
         if !isFinished {

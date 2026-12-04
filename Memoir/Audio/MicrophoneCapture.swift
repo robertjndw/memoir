@@ -5,12 +5,55 @@ nonisolated enum MicrophoneError: Error {
     case noInputDevice
 }
 
+/// What the watchdog should do about a microphone that may have stopped delivering audio.
+nonisolated enum MicrophoneStallAction: Equatable {
+    case none
+    /// Tear the engine down and rebuild it.
+    case restart
+    /// Still silent long after the first rebuild: tell the user, and keep rebuilding.
+    case report
+}
+
+nonisolated enum MicrophoneStallPolicy {
+    /// The tap delivers about every 100 ms, so this is dozens of missed buffers. It is also
+    /// the grace a fresh engine gets, since a device can take a moment to deliver its first one.
+    static let staleAfter: TimeInterval = 3
+    /// Time since the stall was first noticed after which the user is told. Long enough for a
+    /// device switch to settle, short enough that little of the meeting is lost unwarned.
+    static let reportAfter: TimeInterval = 10
+    static let checkInterval: TimeInterval = 1
+    /// Rebuilding a voice processing engine briefly disturbs the call's own audio, so an input
+    /// that stays dead is retried less and less often instead of every few seconds.
+    static let longestWait: TimeInterval = 30
+
+    /// How long a silence must last before the next rebuild, after `restarts` rebuilds that
+    /// brought no audio back.
+    static func staleAfter(restarts: Int) -> TimeInterval {
+        min(staleAfter * Double(1 << min(max(restarts, 0), 4)), longestWait)
+    }
+
+    /// `stalledFor` is the time since the stall was first noticed (0 on the first check that
+    /// finds it). While a restart is pending the backoff loop owns recovery, so the watchdog
+    /// stays out of its way.
+    static func decide(
+        bufferAge: TimeInterval,
+        stalledFor: TimeInterval,
+        restartPending: Bool,
+        staleAfter: TimeInterval = staleAfter,
+        reportAfter: TimeInterval = reportAfter
+    ) -> MicrophoneStallAction {
+        guard !restartPending, bufferAge > staleAfter else { return .none }
+        return stalledFor >= reportAfter ? .report : .restart
+    }
+}
+
 /// Captures the default input device with Apple's voice processing (echo cancellation), so
 /// the remote participants coming out of the speakers do not end up in the "You" stream.
 ///
 /// Threading: engine setup, teardown and the pipeline all live on `queue`. The tap callback
 /// runs on an AVAudioEngine internal (non realtime) thread; it copies the buffer and hops to
-/// `queue`.
+/// `queue`. A once-a-second watchdog timer also runs on `queue`; it only reads state that is
+/// confined there.
 nonisolated final class MicrophoneCapture: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Memoir.Microphone", qos: .userInitiated)
     private let pipeline: SourcePipeline
@@ -21,6 +64,14 @@ nonisolated final class MicrophoneCapture: @unchecked Sendable {
     private var observer: (any NSObjectProtocol)?
     private var generation = 0
     private var isStopped = false
+    private var restartPending = false
+    private var watchdog: DispatchSourceTimer?
+    private var lastBufferHostTime = HostClock.now
+    /// Host time the current silence was first noticed. Survives the rebuilds the watchdog
+    /// triggers, and is cleared only by audio actually arriving.
+    private var stalledSince: UInt64?
+    /// Rebuilds since audio last arrived, which stretches the wait before the next one.
+    private var stallRestarts = 0
 
     init(pipeline: SourcePipeline) {
         self.pipeline = pipeline
@@ -40,6 +91,7 @@ nonisolated final class MicrophoneCapture: @unchecked Sendable {
             queue.async {
                 do {
                     try self.startEngine()
+                    self.startWatchdog()
                     continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)
@@ -52,6 +104,8 @@ nonisolated final class MicrophoneCapture: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.isStopped = true
+                self.watchdog?.cancel()
+                self.watchdog = nil
                 self.tearDownEngine()
                 // Tap callbacks that were already queued ran before this block.
                 continuation.resume(returning: self.pipeline.finish())
@@ -109,6 +163,9 @@ nonisolated final class MicrophoneCapture: @unchecked Sendable {
             let handoff = BufferHandoff(buffer: copy)
             self.queue.async {
                 guard generation == self.generation else { return }
+                self.lastBufferHostTime = HostClock.now
+                self.stalledSince = nil
+                self.stallRestarts = 0
                 self.pipeline.process(handoff.buffer, hostTime: host)
             }
         }
@@ -121,6 +178,7 @@ nonisolated final class MicrophoneCapture: @unchecked Sendable {
             throw error
         }
         self.engine = engine
+        lastBufferHostTime = HostClock.now
         observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
@@ -155,12 +213,50 @@ nonisolated final class MicrophoneCapture: @unchecked Sendable {
         restart(attempt: 0)
     }
 
+    /// The engine can report running while its tap delivers nothing (a device switch that did
+    /// not raise a usable configuration change), and configuration changes during a running
+    /// engine are ignored on purpose. Silence is the only reliable signal left.
+    private func startWatchdog() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let interval = MicrophoneStallPolicy.checkInterval
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in self?.checkForStall() }
+        timer.resume()
+        watchdog = timer
+    }
+
+    private func checkForStall() {
+        guard !isStopped else { return }
+        let now = HostClock.now
+        let age = HostClock.seconds(from: lastBufferHostTime, to: now)
+        if age > MicrophoneStallPolicy.staleAfter, stalledSince == nil { stalledSince = now }
+        let stalledFor = stalledSince.map { HostClock.seconds(from: $0, to: now) } ?? 0
+        // Checked on every tick, not only when a rebuild is due. Rebuilds come later each
+        // time, and there are none while the backoff loop waits for an input device, so the
+        // user would go on talking into a dead microphone without being told.
+        if stalledSince != nil, stalledFor >= MicrophoneStallPolicy.reportAfter {
+            pipeline.report(.microphoneStalled)
+        }
+        guard engine != nil else { return }
+        let action = MicrophoneStallPolicy.decide(
+            bufferAge: age, stalledFor: stalledFor, restartPending: restartPending,
+            staleAfter: MicrophoneStallPolicy.staleAfter(restarts: stallRestarts)
+        )
+        guard action != .none else { return }
+        log.error("No microphone audio for \(age)s, restarting input")
+        stallRestarts += 1
+        tearDownEngine()
+        restart(attempt: 0)
+    }
+
     private func restart(attempt: Int) {
         guard !isStopped else { return }
         do {
             try startEngine()
+            restartPending = false
         } catch {
             tearDownEngine()
+            restartPending = true
             // Usually the input device is mid-switch. Keep trying while recording.
             let delay = min(0.25 * Double(1 << min(attempt, 3)), 2)
             log.error("Microphone restart failed (\(error)), retrying in \(delay)s")

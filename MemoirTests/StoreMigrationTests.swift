@@ -264,6 +264,7 @@ enum SchemaProjects {
         #expect(meeting.suggestedProjectID == nil)
         #expect(meeting.suggestionReasonRaw == nil)
         #expect(meeting.declinedProjectIDs.isEmpty)
+        #expect(meeting.needsPostProcessing == nil)
         #expect(messages.allSatisfy { $0.project == nil })
         #expect(try context.fetchCount(FetchDescriptor<Project>()) == 0)
 
@@ -271,6 +272,7 @@ enum SchemaProjects {
         context.insert(project)
         meeting.project = project
         meeting.declinedProjectIDs = [UUID()]
+        meeting.needsPostProcessing = true
         try context.save()
 
         // A fresh context reads from the file, not from objects still in memory.
@@ -280,6 +282,7 @@ enum SchemaProjects {
         #expect(stored.project?.color == .green)
         #expect(stored.project?.meetings.map(\.id) == [meetingID])
         #expect(stored.declinedProjectIDs.count == 1)
+        #expect(stored.needsPostProcessing == true)
         let library = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.meeting == nil && $0.project == nil })
         #expect(try reread.fetch(library).map(\.text) == ["Across all meetings?"])
     }

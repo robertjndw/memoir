@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import SwiftData
+import Synchronization
 import os
 
 /// Root state of the app: owns the recording lifecycle and connects the engines to the store.
@@ -133,6 +134,23 @@ final class AppModel {
     /// Meetings a project suggestion is being worked out for. The hooks overlap (a summary
     /// finishing while the post-recording run is still waiting), and two runs must not race.
     @ObservationIgnored private var suggestingProjects: Set<UUID> = []
+    /// Meetings whose post-recording work is running, straight after the stop or resumed.
+    /// Keeps a resume away from a meeting the work is still in progress on.
+    @ObservationIgnored private(set) var postProcessing: Set<UUID> = []
+    /// Set by the first resume, which at launch waits for the audio recovery. From then on a
+    /// language model that becomes available resumes the summaries still owed.
+    @ObservationIgnored private var resumesOwedWork = false
+    @ObservationIgnored private var isResumingPostProcessing = false
+    @ObservationIgnored private var resumeRequested = false
+    /// How long the stop waits for the last transcript lines. The transcriber may first wait
+    /// for its speech model to download and then work through minutes of buffered audio, so
+    /// this is generous; it only exists so a stalled recognizer cannot block the next
+    /// recording and Quit forever.
+    @ObservationIgnored var transcriptDrainLimit: Duration = .seconds(180)
+    /// Where the launch cleanup sweeps, nil for the real recordings folder. Tests point it
+    /// elsewhere: the sweep visits every meeting folder, including those of tests running
+    /// alongside with a store of their own.
+    @ObservationIgnored var cleanupDirectory: URL?
     @ObservationIgnored private var regularWindowCount = 0
     @ObservationIgnored private lazy var corpus = StoreCorpus(container: container)
 
@@ -170,7 +188,10 @@ final class AppModel {
     /// Called once at launch. Not part of init so previews and tests stay passive.
     func activate() {
         closeInterruptedRecordings()
-        backgroundTasks.append(Task { [weak self] in await self?.recoverAudio() })
+        backgroundTasks.append(Task { [weak self] in
+            await self?.recoverAudio()
+            await self?.resumePostProcessing()
+        })
         refresh()
 
         settings.detectionChanged = { [weak self] in
@@ -198,7 +219,11 @@ final class AppModel {
 
     /// Cheap state that can go stale: next calendar meeting and model availability.
     func refresh() {
+        let wasAvailable = intelligenceAvailability == .available
         intelligenceAvailability = services.intelligence.availability
+        if !wasAvailable, intelligenceAvailability == .available, resumesOwedWork {
+            Task { [weak self] in await self?.resumePostProcessing() }
+        }
         upcomingMeeting = settings.detectCalendar && services.calendar.hasAccess
             ? services.calendar.next(within: 8 * 3600)
             : nil
@@ -222,11 +247,12 @@ final class AppModel {
         }
     }
 
-    private func closeInterruptedRecordings() {
+    func closeInterruptedRecordings() {
         let recording = Meeting.Status.recording.rawValue
         let descriptor = FetchDescriptor<Meeting>(predicate: #Predicate { $0.statusRaw == recording })
         for meeting in (try? context.fetch(descriptor)) ?? [] {
             meeting.status = .ready
+            meeting.needsPostProcessing = true
             if let last = meeting.segments.map(\.end).max() {
                 meeting.duration = max(meeting.duration, last)
             }
@@ -241,9 +267,12 @@ final class AppModel {
     /// it is complete, and the parts are removed only after that, so a later run either adopts
     /// the finished file or mixes the parts again.
     func recoverAudio() async {
-        // A quit while the optional models were at work leaves their input behind. Nothing
-        // picks that work up again, so the files are only taking up space.
-        RecordingRecovery.removeStaleTracks(skipping: Set(enhancing.keys).union([activeMeetingID].compactMap { $0 }))
+        // A quit while the optional models were at work leaves their input behind. Meetings
+        // whose work is still owed are skipped: the resume picks up their parts, and cleans up.
+        let owed = ((try? context.fetch(Self.owedWork)) ?? []).map(\.id)
+        RecordingRecovery.removeStaleTracks(
+            skipping: Set(enhancing.keys).union(owed).union([activeMeetingID].compactMap { $0 }),
+            recordings: cleanupDirectory)
         let descriptor = FetchDescriptor<Meeting>(predicate: #Predicate { !$0.hasAudio })
         let ids = ((try? context.fetch(descriptor)) ?? []).map(\.id)
         for id in ids where !Task.isCancelled {
@@ -266,6 +295,84 @@ final class AppModel {
         }
     }
 
+    private static var owedWork: FetchDescriptor<Meeting> {
+        FetchDescriptor<Meeting>(
+            predicate: #Predicate { $0.needsPostProcessing == true },
+            sortBy: [SortDescriptor(\.startDate)]
+        )
+    }
+
+    /// Picks up the work after a recording that a quit, relaunch or crash cut short, and
+    /// summaries that waited for the language model. At launch this has to run after
+    /// `recoverAudio`, which gives interrupted recordings their audio first.
+    func resumePostProcessing() async {
+        resumesOwedWork = true
+        // One pass at a time, so a resume never runs the models for two meetings at once. A
+        // request during a pass gets another pass, since a meeting it passed may be workable now.
+        guard !isResumingPostProcessing else {
+            resumeRequested = true
+            return
+        }
+        isResumingPostProcessing = true
+        defer { isResumingPostProcessing = false }
+        repeat {
+            resumeRequested = false
+            let ids = ((try? context.fetch(Self.owedWork)) ?? []).map(\.id)
+            for id in ids where !Task.isCancelled {
+                // Looked up again: the meeting may have been deleted during the last one.
+                guard let meeting = meeting(with: id), meeting.needsPostProcessing == true,
+                      id != activeMeetingID, !postProcessing.contains(id), enhancing[id] == nil,
+                      !retranscribing.contains(id), summaryActivity[id]?.isRunning != true
+                else { continue }
+                await resumePostProcessing(of: meeting)
+            }
+        } while resumeRequested && !Task.isCancelled
+    }
+
+    private func resumePostProcessing(of meeting: Meeting) async {
+        let id = meeting.id
+        postProcessing.insert(id)
+        defer { postProcessing.remove(id) }
+        let folder = RecordingFiles.folder(for: id)
+        if meeting.hasAudio, RecordingRecovery.hasParts(in: folder) {
+            // Claimed before anything is awaited, like after a stop.
+            enhancing[id] = EnhancementActivity(step: settings.enhancedTranscription ? .transcribing : .identifyingSpeakers)
+            let plan = await enhancementPlan(for: Locale(identifier: meeting.localeIdentifier))
+            let tracks = await RecordingRecovery.takeLeftoverTracks(
+                in: folder, render: !plan.isEmpty && isStored(meeting))
+            // The word timings were only ever in memory, so the lines are split without them.
+            await runEnhancement(
+                on: meeting, audio: .tracks(tracks), plan: tracks.isEmpty ? EnhancementPlan() : plan, claimed: true)
+            for url in tracks.values {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        await completePostProcessing(of: meeting)
+    }
+
+    /// The last steps after a recording, shared by the stop and the resume: the summary, then
+    /// the project suggestion, then the meeting no longer owes any work. A summary that could
+    /// not be written for want of a model keeps it owed, for when the model becomes available.
+    private func completePostProcessing(of meeting: Meeting) async {
+        var summaryOwed = false
+        if isStored(meeting), settings.autoSummarize, !meeting.segments.isEmpty, meeting.summary == nil {
+            await summarize(meeting)
+            // `summarize` refreshed the availability. A model the user turned off, or one this
+            // Mac can never run, is not waited for: the summary would otherwise turn up for
+            // every old meeting at once the day a model is chosen.
+            let waitable: [IntelligenceAvailability] = [.appleIntelligenceNotEnabled, .modelNotReady, .notConfigured]
+            summaryOwed = isStored(meeting) && meeting.summary == nil && waitable.contains(intelligenceAvailability)
+        }
+        // A summary runs the suggestion itself. Without one, people and title still work,
+        // which matters most where no language model is available.
+        if isStored(meeting), meeting.summary == nil {
+            await suggestProject(for: meeting)
+        }
+        guard isStored(meeting), !summaryOwed else { return }
+        meeting.needsPostProcessing = nil
+        try? context.save()
+    }
+
     // MARK: - Recording
 
     func toggleRecording() async {
@@ -274,6 +381,13 @@ final class AppModel {
         case .recording: await stopRecording()
         case .starting, .finishing: break
         }
+    }
+
+    /// Every recording problem goes through here: `errorMessage` only shows in the menu bar
+    /// popover, which is closed during a meeting.
+    private func report(_ message: String) {
+        errorMessage = message
+        services.alerts.show(message)
     }
 
     func startRecording(from suggestion: MeetingSuggestion? = nil) async {
@@ -309,7 +423,8 @@ final class AppModel {
             streams = try await recorder.start()
         } catch {
             try? FileManager.default.removeItem(at: folder)
-            errorMessage = error.localizedDescription
+            // The start may have come from a notification button, with no popover to show it.
+            report(error.localizedDescription)
             recordingState = .idle
             return
         }
@@ -346,7 +461,7 @@ final class AppModel {
         // Ends by itself: the recorder finishes the stream when it stops.
         Task { [weak self] in
             for await issue in streams.issues {
-                self?.errorMessage = issue.message
+                self?.report(issue.message)
             }
         }
 
@@ -365,18 +480,24 @@ final class AppModel {
                     locale: locale,
                     contextualStrings: contextualStrings
                 )
-                guard let self else { return }
+                // A stop that gave up waiting for this start has already moved on, maybe to
+                // the next recording, whose transcriber this would replace.
+                guard let self, activeMeetingID == meeting.id else { return }
                 self.transcriber = transcriber
                 updatesTask = Task { [weak self] in
                     for await event in updates {
+                        // Cancelled by a stop that gave up waiting. An event already buffered
+                        // would otherwise still be delivered.
+                        guard !Task.isCancelled else { return }
                         switch event {
                         case .update(let update): self?.apply(update, to: meeting)
-                        case .issue(let issue): self?.errorMessage = issue.message
+                        case .issue(let issue): self?.report(issue.message)
                         }
                     }
                 }
             } catch {
-                self?.errorMessage = "Live transcription is unavailable: \(error.localizedDescription)"
+                guard let self, activeMeetingID == meeting.id else { return }
+                report("Live transcription is unavailable: \(error.localizedDescription)")
             }
         }
         transcriberStartTask = startTask
@@ -409,15 +530,30 @@ final class AppModel {
             try? context.save()
         }
 
-        await transcriberStartTask?.value
-        await transcriber?.finish()
-        // The update stream ends after the last final result, so this drains everything.
-        await updatesTask?.value
+        let startTask = transcriberStartTask
+        let drain = Task { [weak self] in
+            await startTask?.value
+            // A start that only returns after the deadline finds the next recording in place,
+            // whose transcriber this must not finish.
+            guard let self, activeMeetingID == meetingID else { return }
+            let transcriber = self.transcriber
+            let updatesTask = self.updatesTask
+            await transcriber?.finish()
+            // The update stream ends after the last final result, so this drains everything.
+            await updatesTask?.value
+        }
+        if await !Self.wait(for: drain, upTo: transcriptDrainLimit) {
+            // Every line received so far is already on the meeting. Later ones would land on
+            // it after the stop, and in the state of the next recording.
+            updatesTask?.cancel()
+            report(String(localized: "The live transcript of this recording may be incomplete. You can transcribe it again from the Library."))
+        }
         levelsTask?.cancel()
 
         if let meeting = meeting(with: meetingID) {
             closeMutedRange(at: meeting.duration, in: meeting)
             meeting.status = .ready
+            meeting.needsPostProcessing = true
             try? context.save()
             lastRecording = FinishedRecording(meetingID: meetingID, date: .now)
             contentChanged(in: meetingID)
@@ -429,9 +565,11 @@ final class AppModel {
                 enhancing[meetingID] = EnhancementActivity(
                     step: recordingPlan.transcribe ? .transcribing : .identifyingSpeakers)
             }
+            postProcessing.insert(meetingID)
             // Not awaited: the recorder is free for the next meeting while the models work.
             // The summary waits for them so it is written from the final transcript.
             Task {
+                defer { postProcessing.remove(meetingID) }
                 if holdsTracks {
                     let plan = await enhancementPlan(for: Locale(identifier: meeting.localeIdentifier))
                     let render = !plan.isEmpty && isStored(meeting)
@@ -444,21 +582,14 @@ final class AppModel {
                         try? FileManager.default.removeItem(at: url)
                     }
                 }
-                if isStored(meeting), settings.autoSummarize, !meeting.segments.isEmpty {
-                    await summarize(meeting)
-                }
-                // A summary runs the suggestion itself. Without one, people and title still
-                // work, which matters most where no language model is available.
-                if isStored(meeting), meeting.summary == nil {
-                    await suggestProject(for: meeting)
-                }
+                await completePostProcessing(of: meeting)
             }
         } else if output.holdsTracks {
             Task { _ = await recorder.takeTracks(render: false) }
         }
         // Set last so it is not replaced by a transcription error reported during the drain.
         if mixdownFailed {
-            errorMessage = String(localized: "Memoir could not save the audio of this recording. It will try again the next time it opens.")
+            report(String(localized: "Memoir could not save the audio of this recording. It will try again the next time it opens."))
         }
 
         self.recorder = nil
@@ -475,6 +606,24 @@ final class AppModel {
         levels = AudioLevels()
         services.detector.setRecording(false)
         recordingState = .idle
+    }
+
+    /// Waits for `work` until `limit`, and returns whether it finished in time. Past the limit
+    /// `work` carries on unobserved. Not a task group: that waits for all of its children on
+    /// the way out, and the speech framework calls inside `work` do not respond to cancellation.
+    private static func wait(for work: Task<Void, Never>, upTo limit: Duration) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let gate = FirstResult(continuation)
+            let timer = Task {
+                try? await Task.sleep(for: limit)
+                gate.resume(false)
+            }
+            Task {
+                await work.value
+                gate.resume(true)
+                timer.cancel()
+            }
+        }
     }
 
     /// Brings a recording that is starting, running or being saved to a finished file. Unlike
@@ -1376,6 +1525,19 @@ extension AppModel {
     }
 }
 #endif
+
+/// Resumes a continuation with whichever result comes first and ignores the rest.
+private nonisolated final class FirstResult<Value: Sendable>: Sendable {
+    private let continuation: Mutex<CheckedContinuation<Value, Never>?>
+
+    init(_ continuation: CheckedContinuation<Value, Never>) {
+        self.continuation = Mutex(continuation)
+    }
+
+    func resume(_ value: Value) {
+        continuation.withLock { $0.take() }?.resume(returning: value)
+    }
+}
 
 /// Read access to the store for chat retrieval and the MCP tools, callable from any isolation.
 @MainActor

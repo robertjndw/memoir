@@ -65,6 +65,61 @@ nonisolated enum RecordingRecovery {
         !partURLs(in: folder).isEmpty
     }
 
+    /// Renders each source's parts into `track-<source>.caf` in `folder`, for the models that
+    /// run after a recording. A source that fails to render is left out; the mix is already
+    /// safe on disk. Runs off the caller's thread, since rendering an hour takes a while.
+    static func renderTracks(_ segments: [PartSegment], in folder: URL) async -> [AudioSource: URL] {
+        guard !segments.isEmpty else { return [:] }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: renderTracksNow(segments, in: folder))
+            }
+        }
+    }
+
+    private static func renderTracksNow(_ segments: [PartSegment], in folder: URL) -> [AudioSource: URL] {
+        var tracks: [AudioSource: URL] = [:]
+        for source in [AudioSource.microphone, .system] {
+            let sourceSegments = segments.filter { parse($0.url.lastPathComponent)?.source == source }
+            guard !sourceSegments.isEmpty else { continue }
+            let destination = folder.appending(path: "\(trackPrefix)\(source.rawValue).caf")
+            do {
+                if try AudioMixdown.renderTrack(sourceSegments, to: destination) != nil {
+                    tracks[source] = destination
+                }
+            } catch {
+                log.error("Track render failed for \(source.rawValue, privacy: .public): \(error)")
+            }
+        }
+        return tracks
+    }
+
+    /// For post-recording work a quit or crash cut short: turns the parts the recorder kept
+    /// next to a complete `audio.m4a` into tracks (or skips that when `render` is false), and
+    /// removes the parts either way. Returns no tracks when there were no such parts.
+    ///
+    /// The parts are gone before the models see the tracks, so a crash in the models leaves
+    /// nothing to start them from again at the next launch.
+    static func takeLeftoverTracks(in folder: URL, render: Bool) async -> [AudioSource: URL] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: takeLeftoverTracksNow(in: folder, render: render))
+            }
+        }
+    }
+
+    private static func takeLeftoverTracksNow(in folder: URL, render: Bool) -> [AudioSource: URL] {
+        // Tracks of a run that was cut short are never resumed; only the parts are.
+        removeStaleTracks(in: folder)
+        // Without a complete mix the parts are the only copy of the audio, and `recover` owns them.
+        guard duration(of: folder.appending(path: AudioRecorder.audioFileName)) != nil else { return [:] }
+        let tracks = render ? renderTracksNow(segments(in: folder), in: folder) : [:]
+        for url in partURLs(in: folder) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        return tracks
+    }
+
     /// The parts in `folder` laid out on the recording timeline, with their real lengths read
     /// from the files. A part that cannot be opened (cut off before its header was written)
     /// is left out.

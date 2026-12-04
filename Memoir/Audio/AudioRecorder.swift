@@ -157,7 +157,7 @@ actor AudioRecorder: AudioRecording {
     func takeTracks(render: Bool) async -> [AudioSource: URL] {
         let segments = heldParts
         heldParts = []
-        let tracks = render ? await renderTracks(from: segments) : [:]
+        let tracks = render ? await RecordingRecovery.renderTracks(segments, in: folder) : [:]
         Self.remove(segments)
         return tracks
     }
@@ -165,35 +165,6 @@ actor AudioRecorder: AudioRecording {
     private static func remove(_ segments: [PartSegment]) {
         for segment in segments {
             try? FileManager.default.removeItem(at: segment.url)
-        }
-    }
-
-    /// A source that fails to render is left out; the mix is already safe on disk.
-    private func renderTracks(from segments: [PartSegment]) async -> [AudioSource: URL] {
-        guard !segments.isEmpty else { return [:] }
-        var tracks: [AudioSource: URL] = [:]
-        for source in [AudioSource.microphone, .system] {
-            let sourceSegments = segments.filter {
-                RecordingRecovery.parse($0.url.lastPathComponent)?.source == source
-            }
-            guard !sourceSegments.isEmpty else { continue }
-            let destination = folder.appending(path: "\(RecordingRecovery.trackPrefix)\(source.rawValue).caf")
-            do {
-                if try await Self.renderTrackOffActor(sourceSegments, to: destination) != nil {
-                    tracks[source] = destination
-                }
-            } catch {
-                log.error("Track render failed for \(source.rawValue, privacy: .public): \(error)")
-            }
-        }
-        return tracks
-    }
-
-    private static func renderTrackOffActor(_ segments: [PartSegment], to destination: URL) async throws -> TimeInterval? {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try AudioMixdown.renderTrack(segments, to: destination) })
-            }
         }
     }
 
