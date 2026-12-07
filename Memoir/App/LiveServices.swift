@@ -13,6 +13,7 @@ extension Services {
             calendar: calendar,
             detector: MeetingDetector(calendar: calendar),
             hints: MeetingHintRouter(),
+            alerts: RecordingAlertNotifier(),
             requestSystemAudioAccess: { await SystemAudioTap.requestAccess() }
         )
     }

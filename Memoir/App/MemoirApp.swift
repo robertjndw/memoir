@@ -251,7 +251,7 @@ struct MenuBarLabel: View {
             if model.isRecording, let start = model.recordingStartDate {
                 Image(nsImage: recordingImage(elapsed: now.timeIntervalSince(start)))
             } else {
-                Image(systemName: "waveform")
+                Image(systemName: needsAttention ? "waveform.badge.exclamationmark" : "waveform")
             }
         }
         .accessibilityElement(children: .ignore)
@@ -280,7 +280,7 @@ struct MenuBarLabel: View {
     private func recordingImage(elapsed: TimeInterval) -> NSImage {
         let dimmed = !reduceMotion && Int(elapsed) % 2 == 1
         let content = HStack(spacing: 4) {
-            Image(systemName: model.isMicrophoneMuted ? "mic.slash.circle.fill" : "record.circle.fill")
+            Image(systemName: recordingGlyph)
                 .opacity(dimmed ? 0.35 : 1)
             Text(LibraryFormat.timecode(elapsed))
                 .monospacedDigit()
@@ -296,8 +296,41 @@ struct MenuBarLabel: View {
         return image
     }
 
+    /// The popover is closed during a meeting, so the icon is the one place a problem with
+    /// the recording can show without a notification. Colour is ignored, hence a glyph.
+    private var needsAttention: Bool { model.errorMessage != nil }
+
+    private var recordingGlyph: String {
+        if needsAttention { return "exclamationmark.triangle.fill" }
+        return model.isMicrophoneMuted ? "mic.slash.circle.fill" : "record.circle.fill"
+    }
+
     private var accessibilityLabel: LocalizedStringKey {
-        guard model.isRecording else { return "Memoir" }
+        guard model.isRecording else {
+            return needsAttention ? "Memoir, needs attention" : "Memoir"
+        }
+        if needsAttention { return "Memoir, recording, needs attention" }
         return model.isMicrophoneMuted ? "Memoir, recording, microphone muted" : "Memoir, recording"
     }
 }
+
+#if DEBUG
+#Preview("Problem while idle") {
+    @Previewable @State var model = AppModel.preview(hasCompletedOnboarding: true) {
+        $0.errorMessage = "Memoir could not save the audio of this recording."
+    }
+    MenuBarLabel()
+        .environment(model)
+        .padding()
+}
+
+#Preview("Problem while recording") {
+    @Previewable @State var model = AppModel.preview(hasCompletedOnboarding: true) {
+        $0.simulateRecording(Meeting(title: "Weekly Sync"))
+        $0.errorMessage = "Memoir could not save the microphone audio."
+    }
+    MenuBarLabel()
+        .environment(model)
+        .padding()
+}
+#endif

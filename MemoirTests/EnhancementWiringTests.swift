@@ -326,6 +326,92 @@ private nonisolated final class RecordingEnhancer: TranscriptEnhancing {
         #expect(meeting.sortedLines.map(\.label) == ["Speaker 1", "You"])
     }
 
+    /// A meeting whose work after the stop was cut short by a quit: complete mix, the parts the
+    /// recorder kept for the tracks, the live transcript, and the marker.
+    private func interruptedMeeting(in model: AppModel, marked: Bool = true, root: URL? = nil) throws -> Meeting {
+        let meeting = Meeting(title: "Cut short")
+        meeting.status = .ready
+        meeting.hasAudio = true
+        meeting.duration = 2
+        meeting.localeIdentifier = "en_US"
+        meeting.needsPostProcessing = marked ? true : nil
+        model.context.insert(meeting)
+        let segment = TranscriptSegment(line: TranscriptLine(speaker: .others, start: 0.2, end: 1, text: "Hello there"))
+        model.context.insert(segment)
+        segment.meeting = meeting
+        try model.context.save()
+
+        let folder = root?.appending(path: meeting.id.uuidString, directoryHint: .isDirectory)
+            ?? RecordingFiles.folder(for: meeting.id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let microphone = try AudioFixtures.part(
+            in: folder, name: "part-microphone-1-0ms", offset: 0,
+            buffer: AudioFixtures.sine(frequency: 440, sampleRate: 48_000, channels: 1, seconds: 1)
+        )
+        let system = try AudioFixtures.part(
+            in: folder, name: "part-system-1-1000ms", offset: 1,
+            buffer: AudioFixtures.sine(frequency: 660, sampleRate: 48_000, channels: 2, seconds: 1)
+        )
+        _ = try AudioMixdown.mix([microphone, system], to: folder.appending(path: "audio.m4a"))
+        return meeting
+    }
+
+    @Test func theLaunchCleanupLeavesMeetingsWithWorkOwedAlone() async throws {
+        let harness = makeHarness(installed: [.speakerIdentification]) { $0.identifySpeakers = true }
+        let root = try AudioFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        harness.model.cleanupDirectory = root
+        let owed = try interruptedMeeting(in: harness.model, root: root)
+        let done = try interruptedMeeting(in: harness.model, marked: false, root: root)
+
+        await harness.model.recoverAudio()
+        #expect(RecordingRecovery.hasParts(in: root.appending(path: owed.id.uuidString)))
+        #expect(!RecordingRecovery.hasParts(in: root.appending(path: done.id.uuidString)))
+    }
+
+    @Test func workCutShortRunsTheModelsFromTheLeftoverPartsOnce() async throws {
+        let harness = makeHarness(installed: [.speakerIdentification]) { $0.identifySpeakers = true }
+        let (model, enhancer) = (harness.model, harness.enhancer)
+        let meeting = try interruptedMeeting(in: model)
+        defer { cleanUp(meeting) }
+        let folder = RecordingFiles.folder(for: meeting.id)
+
+        await model.resumePostProcessing()
+
+        let request = try #require(enhancer.requests.first)
+        #expect(enhancer.requests.count == 1)
+        guard case .tracks(let tracks) = request.audio else {
+            Issue.record("The leftover parts should be rendered into tracks")
+            return
+        }
+        #expect(Set(tracks.keys) == [.microphone, .system])
+        #expect(enhancer.tracksExistedDuringRun)
+        #expect(request.words.isEmpty)
+        #expect(meeting.sortedLines.map(\.label) == ["Speaker 1", "Speaker 2"])
+        #expect(meeting.needsPostProcessing == nil)
+        #expect(!RecordingRecovery.hasParts(in: folder))
+        #expect(trackURLs(of: meeting).allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        #expect(FileManager.default.fileExists(atPath: RecordingFiles.audioURL(for: meeting.id).path))
+
+        // As after a crash in the models: the marker is still there, the parts are not.
+        meeting.needsPostProcessing = true
+        await model.resumePostProcessing()
+        #expect(enhancer.requests.count == 1)
+        #expect(meeting.needsPostProcessing == nil)
+    }
+
+    @Test func leftoverPartsAreDroppedWhenTheModelsAreNoLongerWanted() async throws {
+        let harness = makeHarness(installed: [.speakerIdentification]) { _ in }
+        let meeting = try interruptedMeeting(in: harness.model)
+        defer { cleanUp(meeting) }
+
+        await harness.model.resumePostProcessing()
+        #expect(harness.enhancer.requests.isEmpty)
+        #expect(!RecordingRecovery.hasParts(in: RecordingFiles.folder(for: meeting.id)))
+        #expect(meeting.needsPostProcessing == nil)
+        #expect(meeting.sortedLines.map(\.text) == ["Hello there"])
+    }
+
     @Test func identifyingAgainUsesTheMixAndForgetsTheOldNames() async throws {
         let harness = makeHarness(installed: [.speakerIdentification]) { $0.identifySpeakers = true }
         let (model, enhancer) = (harness.model, harness.enhancer)

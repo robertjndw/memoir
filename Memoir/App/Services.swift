@@ -13,6 +13,7 @@ struct Services {
     var calendar: any CalendarProviding
     var detector: any MeetingDetecting
     var hints: any MeetingHintPresenting
+    var alerts: any RecordingAlertPresenting
     /// Raises the macOS prompt for recording system audio. macOS never tells apps the
     /// answer, so there is nothing to return.
     var requestSystemAudioAccess: @MainActor () async -> Void
@@ -30,6 +31,7 @@ extension Services {
             calendar: InertCalendar(),
             detector: InertDetector(),
             hints: InertHints(),
+            alerts: InertAlerts(),
             requestSystemAudioAccess: {}
         )
     }
@@ -115,4 +117,8 @@ private final class InertDetector: MeetingDetecting {
 private final class InertHints: MeetingHintPresenting {
     func show(_ suggestion: MeetingSuggestion, style: MeetingHintStyle, actions: MeetingHintActions) {}
     func hide() {}
+}
+
+private final class InertAlerts: RecordingAlertPresenting {
+    func show(_ message: String) {}
 }
